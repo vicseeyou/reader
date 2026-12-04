@@ -1335,6 +1335,12 @@ def start_download(owner, book_id: str, title: str,
 
 # ---------------------------------------------------------------- 界面
 
+# 阅读正文配色，与 Android 端保持一致的色值
+LIGHT_READER_INK = "#232323"   # 浅色正文
+LIGHT_READER_MUTED = "#8A8A8A"
+DARK_READER_INK = "#E8E6E3"    # 深色正文（与 App 深色 ink 一致）
+DARK_READER_MUTED = "#9A9FA6"
+
 LIGHT_QSS = """
 QWidget { background: #f6f6f7; color: #1f2328; }
 QLineEdit, QComboBox, QListWidget, QTextBrowser {
@@ -2354,7 +2360,7 @@ class ReaderWindow(QMainWindow):
             if self.continuous else "连续阅读已关闭：一次只显示一章")
 
     def _reader_css(self) -> str:
-        fg = "#d8d8dc" if self.dark else "#1f2328"
+        fg = DARK_READER_INK if self.dark else LIGHT_READER_INK
         family = "'Source Han Serif SC','Noto Serif CJK SC','SimSun',serif"
         return (
             f"p {{ font-family: {family}; font-size: {self.font_px}px;"
@@ -2556,7 +2562,7 @@ class ReaderWindow(QMainWindow):
     def _render(self, title: str, text: str, keep_ratio: bool = False) -> None:
         bar = self.reader.verticalScrollBar()
         ratio = (bar.value() / bar.maximum()) if keep_ratio and bar.maximum() else 0.0
-        fg = "#d8d8dc" if self.dark else "#1f2328"
+        fg = DARK_READER_INK if self.dark else LIGHT_READER_INK
         paras = [p.strip() for p in text.splitlines() if p.strip()]
         body = "".join(f"<p>{html.escape(p)}</p>" for p in paras)
         notice = ""

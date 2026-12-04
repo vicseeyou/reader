@@ -112,10 +112,10 @@ public class SignerActivity extends Activity {
     private void refreshLocal() {
         if (MobileApi.isReady()) {
             localStatus.setText("本机签名：已启用");
-            localStatus.setTextColor(0xFF1B7F3A);
+            localStatus.setTextColor(getResources().getColor(R.color.ok));
         } else {
             localStatus.setText("本机签名：不可用（需要 arm64 手机）");
-            localStatus.setTextColor(0xFFB23A2E);
+            localStatus.setTextColor(getResources().getColor(R.color.error));
         }
         deviceText.setText("设备状态：" + MobileApi.deviceSummary()
                 + "\n首次取锁定章时会自动注册设备。");

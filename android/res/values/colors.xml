@@ -8,4 +8,17 @@
     <color name="white">#FFFFFF</color>
     <color name="select_pressed">#FFE9DE</color>
     <color name="select_selected">#FFEFE6</color>
+
+    <!-- 阅读页浅色纸感背景（深色模式下不使用） -->
+    <color name="reader_eye">#CCE8CF</color>
+    <color name="reader_eye_ink">#233528</color>
+    <color name="reader_eye_muted">#5E7363</color>
+    <color name="reader_sepia">#F5EBD8</color>
+    <color name="reader_sepia_ink">#3B3025</color>
+    <color name="reader_sepia_muted">#85765E</color>
+
+    <!-- 状态色 -->
+    <color name="danger">#C0392B</color>
+    <color name="ok">#1B7F3A</color>
+    <color name="error">#B23A2E</color>
 </resources>

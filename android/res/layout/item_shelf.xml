@@ -40,7 +40,7 @@
             android:layout_weight="1"
             android:gravity="center"
             android:text="移除"
-            android:textColor="#C0392B"
+            android:textColor="@color/danger"
             android:textSize="13sp" />
     </LinearLayout>
 

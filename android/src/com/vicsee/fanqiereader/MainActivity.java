@@ -82,21 +82,14 @@ public class MainActivity extends Activity {
 
     private static final int PRIVACY_HASH_ROUNDS = 12000;
 
-    private static final int COLOR_PAPER = 0xFFFAF7F2;
-    private static final int COLOR_DARK = 0xFF17181A;
-    private static final int COLOR_INK = 0xFF232323;
-    private static final int COLOR_INK_DARK = 0xFFD8D8DC;
-    private static final int COLOR_MUTED = 0xFF8A8A8A;
+    // 阅读页浅色纸感背景；深色模式统一走 App 的 night 配色
+    private static final String[] READER_BG_KEYS = {"paper", "eye", "sepia"};
+    private static final String[] READER_BG_NAMES = {"纸白", "护眼绿", "米黄"};
 
-    // 阅读页可选的背景
-    private static final int COLOR_EYE = 0xFFCCE8CF;
-    private static final int COLOR_EYE_INK = 0xFF233528;
-    private static final int COLOR_EYE_MUTED = 0xFF5E7363;
-    private static final int COLOR_SEPIA = 0xFFF5EBD8;
-    private static final int COLOR_SEPIA_INK = 0xFF3B3025;
-    private static final int COLOR_SEPIA_MUTED = 0xFF85765E;
-    private static final String[] READER_BG_KEYS = {"paper", "eye", "sepia", "dark"};
-    private static final String[] READER_BG_NAMES = {"纸白", "护眼绿", "米黄", "夜间黑"};
+    // 切换深浅色后重建 Activity，用静态字段把阅读页原地恢复
+    private static volatile Api.Book reopenReaderBook;
+    private static volatile int reopenReaderIndex = -1;
+    private static volatile boolean reopenReaderPending;
 
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
     private final ExecutorService findPool = Executors.newFixedThreadPool(2);
@@ -151,7 +144,6 @@ public class MainActivity extends Activity {
     private int page = PAGE_HOME;
     private int currentIndex = -1;
     private float fontSize = 18f;
-    private boolean night;
     private boolean descChapters;
     private boolean readerCameFromList;
     private boolean returnToPrivacy;
@@ -257,7 +249,6 @@ public class MainActivity extends Activity {
         MobileApi.init(this);
         restoreImportTaskState();
         fontSize = prefs.getFloat("font_size", 18f);
-        night = prefs.getBoolean("night", false);
         descChapters = prefs.getBoolean("chapter_desc", false);
         try {
             decoder = new PuaDecoder(getAssets().open("pua_map.json"));
@@ -265,6 +256,24 @@ public class MainActivity extends Activity {
             decoder = null;
         }
         showHome();
+
+        // 在阅读页切换深浅色后重建：把书和章节原地接回来
+        if (reopenReaderPending) {
+            reopenReaderPending = false;
+            Api.Book rb = reopenReaderBook;
+            int ri = reopenReaderIndex;
+            reopenReaderBook = null;
+            reopenReaderIndex = -1;
+            if (rb != null && ri >= 0 && ri < rb.chapters.size()) {
+                book = rb;
+                readerCameFromList = false;
+                readerControlsShown = false;
+                pendingRestoreOrder = prefs.getInt("pos_" + rb.bookId, -1);
+                pendingRestoreOffset = prefs.getInt("off_" + rb.bookId, 0);
+                showReader(savedChapterIndex(rb, ri));
+                return;
+            }
+        }
 
         // 支持从外部直接带关键词进找书页（adb / 深链测试用）
         Intent intent = getIntent();
@@ -2571,10 +2580,10 @@ public class MainActivity extends Activity {
             TextView lock = view.findViewById(R.id.tv_lock);
             title.setText(c.title);
             if (c.locked) {
-                title.setTextColor(COLOR_MUTED);
+                title.setTextColor(getResources().getColor(R.color.muted));
                 lock.setText("锁定");
             } else {
-                title.setTextColor(COLOR_INK);
+                title.setTextColor(getResources().getColor(R.color.ink));
                 lock.setText("");
             }
             return view;
@@ -3502,11 +3511,7 @@ public class MainActivity extends Activity {
         });
         nightBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                String next = "dark".equals(readerBgKey()) ? "paper" : "dark";
-                night = "dark".equals(next);
-                prefs.edit().putString("reader_bg", next)
-                        .putBoolean("night", night).apply();
-                applyReaderTheme(root, box, title, meta, nightBtn, scroll);
+                toggleGlobalDarkFromReader();
             }
         });
         bgBtn.setOnClickListener(new View.OnClickListener() {
@@ -3625,19 +3630,38 @@ public class MainActivity extends Activity {
         void onContent(Api.Content c);
     }
 
-    /** 阅读背景：paper / eye / sepia / dark；未选过时跟随夜间开关和全局深色。 */
+    /** 是否处于全局深色模式（唯一真值源）。 */
+    private boolean isDarkMode() {
+        return prefs != null && prefs.getBoolean("dark_mode", false);
+    }
+
+    /** 阅读页的「夜间 / 日间」按钮：切换全局深色，重建后回到当前阅读位置。 */
+    private void toggleGlobalDarkFromReader() {
+        boolean dark = !isDarkMode();
+        prefs.edit().putBoolean("dark_mode", dark).apply();
+        reopenReaderBook = book;
+        reopenReaderIndex = currentIndex;
+        reopenReaderPending = true;
+        recreate();
+    }
+
+    /** 阅读背景：深色模式强制 dark；浅色模式在 paper / eye / sepia 中选。 */
     private String readerBgKey() {
+        if (isDarkMode()) return "dark";
         String k = prefs == null ? "" : prefs.getString("reader_bg", "");
         for (String key : READER_BG_KEYS) {
             if (key.equals(k)) return key;
         }
-        boolean globalDark = prefs != null && prefs.getBoolean("dark_mode", false);
-        return (night || globalDark) ? "dark" : "paper";
+        return "paper";
     }
 
     private void showReaderBgPicker(final View root, final LinearLayout box,
                                     final TextView title, final TextView meta,
                                     final TextView nightBtn, final ScrollView scroll) {
+        if (isDarkMode()) {
+            toast("深色模式下阅读背景统一为深色，切回日间后可选择纸白 / 护眼绿 / 米黄");
+            return;
+        }
         int checked = 0;
         String cur = readerBgKey();
         for (int i = 0; i < READER_BG_KEYS.length; i++) {
@@ -3649,10 +3673,9 @@ public class MainActivity extends Activity {
                         new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
-                                String key = READER_BG_KEYS[which];
-                                night = "dark".equals(key);
-                                prefs.edit().putString("reader_bg", key)
-                                        .putBoolean("night", night).apply();
+                                prefs.edit()
+                                        .putString("reader_bg", READER_BG_KEYS[which])
+                                        .apply();
                                 applyReaderTheme(root, box, title, meta, nightBtn, scroll);
                                 dialog.dismiss();
                             }
@@ -3668,27 +3691,23 @@ public class MainActivity extends Activity {
         int bg;
         int fg;
         int muted;
-        int soft;
         if (dark) {
-            bg = COLOR_DARK;
-            fg = COLOR_INK_DARK;
-            muted = COLOR_MUTED;
-            soft = R.drawable.bg_soft_dark;
+            // 深色模式：直接复用 App 的 night 配色，保证和书架 / 设置页一致
+            bg = getResources().getColor(R.color.paper);
+            fg = getResources().getColor(R.color.ink);
+            muted = getResources().getColor(R.color.muted);
         } else if ("eye".equals(key)) {
-            bg = COLOR_EYE;
-            fg = COLOR_EYE_INK;
-            muted = COLOR_EYE_MUTED;
-            soft = R.drawable.bg_soft_eye;
+            bg = getResources().getColor(R.color.reader_eye);
+            fg = getResources().getColor(R.color.reader_eye_ink);
+            muted = getResources().getColor(R.color.reader_eye_muted);
         } else if ("sepia".equals(key)) {
-            bg = COLOR_SEPIA;
-            fg = COLOR_SEPIA_INK;
-            muted = COLOR_SEPIA_MUTED;
-            soft = R.drawable.bg_soft_sepia;
+            bg = getResources().getColor(R.color.reader_sepia);
+            fg = getResources().getColor(R.color.reader_sepia_ink);
+            muted = getResources().getColor(R.color.reader_sepia_muted);
         } else {
-            bg = COLOR_PAPER;
-            fg = COLOR_INK;
-            muted = COLOR_MUTED;
-            soft = R.drawable.bg_soft_paper;
+            bg = getResources().getColor(R.color.paper);
+            fg = getResources().getColor(R.color.ink);
+            muted = getResources().getColor(R.color.muted);
         }
         readerFgColor = fg;
         readerMutedColor = muted;

@@ -96,7 +96,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="全应用深色配色；阅读页可单独换背景"
+                android:text="深色模式同时应用到书架、阅读页等所有页面"
                 android:textColor="@color/muted"
                 android:textSize="12sp" />
         </LinearLayout>
