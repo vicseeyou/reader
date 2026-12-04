@@ -1,0 +1,50 @@
+# ============ Python ============
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 本地虚拟环境（用 requirements.txt 重建）
+.venv/
+venv/
+
+# 项目自带 JDK（构建脚本会优先使用；也可以用系统 JDK 17）
+.jdk/
+
+# ============ 运行时数据 / 缓存 ============
+# 书架、设备标识、目录和章节缓存
+data/
+# 导出的整本 txt
+out/
+# 桌面版 / 签名服务日志
+logs/
+target/
+vendor/*.log
+
+# ============ 第三方大文件 ============
+# unidbg 签名服务 jar（约 350MB，请自行放到 vendor/ 下）
+vendor/*.jar
+
+# ============ 构建产物 ============
+android/build/
+*.apk
+*.apk.idsig
+*.aab
+*.class
+*.dex
+
+# 调试签名（build_apk.sh 会在缺失时自动生成）
+android/debug.keystore
+
+# 本机专用的桌面启动器（用 .desktop.example 生成自己的）
+番茄阅读器.desktop
+
+# ============ 编辑器 / 系统 ============
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

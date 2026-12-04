@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#121316</color>
+    <color name="ink">#E8E6E3</color>
+    <color name="muted">#9A9FA6</color>
+    <color name="accent">#FF7A45</color>
+    <color name="line">#2A2C30</color>
+    <color name="white">#1C1E22</color>
+    <color name="select_pressed">#3A2A22</color>
+    <color name="select_selected">#2E2119</color>
+</resources>

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# 启动手机端签名桥接：电脑跑签名服务，手机通过 Wi-Fi 读锁定章全文。
+set -euo pipefail
+cd "$(dirname "$0")"
+
+JAVA=${JAVA:-$PWD/.jdk/bin/java}
+[ -x "$JAVA" ] || JAVA=$(command -v java) || {
+    echo "找不到 java（需要 JDK 17）"; exit 1;
+}
+export JAVA
+
+exec .venv/bin/python bridge.py "$@"

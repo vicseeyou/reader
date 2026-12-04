@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=番茄小说阅读器
+Comment=输入 book_id 查看章节并阅读
+Exec=/path/to/fanqie/阅读器
+Path=/path/to/fanqie
+Icon=applications-ebook
+Terminal=false
+Categories=Office;Viewer;

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# 启动本地番茄签名服务（unidbg 模拟 libmetasec_ml.so）。
+#
+# 这是从第三方仓库 github.com/mtongle/fqnovel-unidbg 下的现成件，里面捆着
+# 番茄 App 的 APK 和 native so。它只在本地跑、算签名，不碰你的文件、不联网上报。
+# 因为要执行外部来的代码，这一步得你自己来跑。
+#
+# 用法：  ./签名服务 [端口]        默认 8099；阅读器会自动挑空闲端口并传进来
+set -euo pipefail
+
+cd "$(dirname "$0")"
+JAR=$(ls vendor/unidbg-boot-server-*.jar 2>/dev/null | head -1)
+[ -n "$JAR" ] || { echo "没找到 vendor/unidbg-boot-server-*.jar"; exit 1; }
+
+PORT=${1:-${FQ_SIGNER_PORT:-8099}}
+
+JAVA=${JAVA:-$PWD/.jdk/bin/java}
+[ -x "$JAVA" ] || JAVA=$(command -v java) || { echo "找不到 java（需要 JDK 17）"; exit 1; }
+"$JAVA" -version 2>&1 | grep -q '"17' || echo "! 注意：这个 jar 要 JDK 17，当前是 $("$JAVA" -version 2>&1 | head -1)"
+
+echo "启动 $JAR …（端口 $PORT）"
+echo "正常约 10~20 秒；日志在 vendor/server.log"
+echo "看到 'Started UnidbgServerApplication' 就是好了，另开一个终端跑：python3 fanqie.py 签名"
+echo
+exec "$JAVA" -jar "$JAR" --server.port="$PORT" 2>&1 | tee vendor/server.log

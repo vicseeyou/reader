@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# 启动番茄小说阅读器（桌面窗口）
+#
+# 默认后台运行：命令立刻返回，关闭终端也不会把窗口带走。
+# 日志在 logs/reader.log；需要看实时输出时用前台模式：
+#     ./阅读器 --foreground
+set -euo pipefail
+cd "$(dirname "$0")"
+
+FOREGROUND=0
+args=()
+for a in "$@"; do
+    case "$a" in
+        -f|--foreground|前台) FOREGROUND=1 ;;
+        *) args+=("$a") ;;
+    esac
+done
+
+PY=.venv/bin/python
+[ -x "$PY" ] || { echo "找不到 $PY"; exit 1; }
+
+if [ "$FOREGROUND" = 1 ]; then
+    exec "$PY" ui.py "${args[@]+"${args[@]}"}"
+fi
+
+mkdir -p logs
+LOG=logs/reader.log
+# 日志超过 5MB 就留一份上一份，避免无限增长
+if [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]; then
+    mv -f "$LOG" "$LOG.1"
+fi
+
+setsid "$PY" ui.py "${args[@]+"${args[@]}"}" >>"$LOG" 2>&1 </dev/null &
+PID=$!
+sleep 1
+if kill -0 "$PID" 2>/dev/null; then
+    echo "番茄阅读器已在后台启动（PID $PID）"
+    echo "日志：$LOG"
+    echo "关闭窗口即退出；要前台调试请用：./阅读器 --foreground"
+else
+    echo "番茄阅读器启动失败，日志最后 20 行："
+    tail -n 20 "$LOG" 2>/dev/null || true
+    exit 1
+fi

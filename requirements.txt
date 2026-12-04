@@ -1,0 +1,8 @@
+# Linux 桌面版运行依赖
+PySide6>=6.6
+Pillow>=10
+pycryptodome>=3.19
+requests>=2.31
+
+# 只有重新生成 assets/pua_map.json（solve_font.py）时才需要
+numpy>=1.26
