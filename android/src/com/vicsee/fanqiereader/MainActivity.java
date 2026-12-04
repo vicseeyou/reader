@@ -35,6 +35,7 @@ import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
@@ -93,6 +94,7 @@ public class MainActivity extends Activity {
 
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
     private final ExecutorService findPool = Executors.newFixedThreadPool(2);
+    private final ExecutorService legadoPool = Executors.newFixedThreadPool(3);
     private final ExecutorService downloadPool = Executors.newSingleThreadExecutor();
     // 导入单独一个线程，避免占住阅读页的取正文线程
     private final ExecutorService importPool = Executors.newSingleThreadExecutor();
@@ -211,6 +213,15 @@ public class MainActivity extends Activity {
     private int findScrollPos;
     private int findScrollTop;
     private ListView findList;
+    // 书源（legado）/ 发现页状态
+    private boolean exploreMode;
+    private String exploreSourceName = "";
+    private String exploreCatTitle = "";
+    private String exploreCatUrl = "";
+    private int exploreNextPage;
+    private boolean exploreHasMore;
+    private final Set<String> pendingCoverFetch = new HashSet<>();
+    private static final int REQ_IMPORT_SOURCE = 1002;
     private String lockedHintBook = "";
     private boolean addShelfOnOpen = false;
 
@@ -1078,6 +1089,9 @@ public class MainActivity extends Activity {
 
     /** 下载一本书在已知基线之后的新章节；不补历史缺章。 */
     private UpdateResult updateBookNewChapters(String bookId, String fallbackName) {
+        if (LegadoSource.isLegadoId(bookId)) {
+            return updateLegadoNewChapters(bookId);
+        }
         UpdateResult r = new UpdateResult();
         Api.Book remote = null;
         try {
@@ -1154,6 +1168,63 @@ public class MainActivity extends Activity {
 
         if (r.fail == 0 && !shelfUpdateCancel) {
             prefs.edit().putInt("known_last_" + bookId, remoteLast).apply();
+        }
+        return r;
+    }
+
+    /** 书源书更新：重抓目录，把基线之后的新章节逐章抓下来。 */
+    private UpdateResult updateLegadoNewChapters(String bookId) {
+        UpdateResult r = new UpdateResult();
+        JSONObject rec = new LegadoSource.BookStore(this).get(bookId);
+        if (rec == null) return r;
+        try {
+            LegadoSource src = findSource(rec.optString("source"));
+            if (src == null) return r;
+            LegadoEngine engine = new LegadoEngine(getApplicationContext(), src);
+            String tocUrl = rec.optString("tocUrl", "");
+            if (tocUrl.isEmpty()) return r;
+            List<JSONObject> toc = engine.toc(tocUrl);
+            if (toc.isEmpty()) return r;
+            Api.Book remote = new Api.Book();
+            remote.bookId = bookId;
+            for (JSONObject c : toc) {
+                Api.Chapter ch = new Api.Chapter();
+                ch.itemId = c.optString("item_id");
+                ch.title = c.optString("title", "未命名章节");
+                ch.order = c.optInt("order", remote.chapters.size() + 1);
+                ch.locked = false;
+                if (ch.itemId.isEmpty()) continue;
+                remote.chapters.add(ch);
+            }
+            r.refreshed = true;
+            remote.bookName = prefs.getString("name_" + bookId,
+                    rec.optString("name", bookId));
+            saveDirectory(remote);
+            r.haveDir = true;
+            int baseline = knownLastOrder(bookId);
+            int remoteLast = lastOrder(remote.chapters);
+            if (baseline <= 0) return r;
+            List<Api.Chapter> pending = new ArrayList<>();
+            for (Api.Chapter c : remote.chapters) {
+                if (c.order > baseline) pending.add(c);
+            }
+            r.pending = pending.size();
+            for (Api.Chapter c : pending) {
+                if (shelfUpdateCancel) return r;
+                Api.Content cc = fetchLegadoChapter(bookId, c);
+                if (cc != null && cc.text != null && !cc.text.isEmpty()) {
+                    writeChapterCache(bookId, c.order, cc);
+                    memCache.put(bookId + ":" + c.order, cc);
+                    r.ok++;
+                } else {
+                    r.fail++;
+                }
+                sleepQuietly(150);
+            }
+            if (r.fail == 0 && !shelfUpdateCancel) {
+                prefs.edit().putInt("known_last_" + bookId, remoteLast).apply();
+            }
+        } catch (Exception ignored) {
         }
         return r;
     }
@@ -1560,6 +1631,10 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 打开书
 
     private void openBook(final String bookId) {
+        if (LegadoSource.isLegadoId(bookId)) {
+            openLegadoBook(bookId);
+            return;
+        }
         if (!bookId.matches("\\d{6,}")) {
             toast("请输入正确的书号（纯数字）");
             return;
@@ -1620,6 +1695,104 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    /** 打开书源书：书库映射 → 详情（补目录地址）→ 目录 → 进入阅读。 */
+    private void openLegadoBook(final String bookId) {
+        final JSONObject rec = new LegadoSource.BookStore(this).get(bookId);
+        if (rec == null) {
+            toast("书源映射丢失，请重新搜索这本书");
+            return;
+        }
+        loading("正在获取目录…");
+        pool.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final LegadoSource src = findSource(rec.optString("source"));
+                    if (src == null) throw new Exception("书源已被删除或停用");
+                    LegadoEngine engine = new LegadoEngine(
+                            getApplicationContext(), src);
+                    String tocUrl = rec.optString("tocUrl", "");
+                    if (tocUrl.isEmpty()) {
+                        JSONObject info = engine.bookInfo(
+                                rec.optString("bookUrl"), rec);
+                        tocUrl = info.optString("tocUrl",
+                                rec.optString("bookUrl"));
+                        rec.put("tocUrl", tocUrl);
+                        new LegadoSource.BookStore(getApplicationContext())
+                                .put(bookId, rec);
+                    }
+                    if (tocUrl.isEmpty()) {
+                        throw new Exception("书源没有给出目录地址");
+                    }
+                    List<JSONObject> toc = engine.toc(tocUrl);
+                    if (toc.isEmpty()) throw new Exception("目录为空");
+
+                    Api.Book b = new Api.Book();
+                    b.bookId = bookId;
+                    b.bookName = rec.optString("name", bookId);
+                    for (JSONObject c : toc) {
+                        Api.Chapter ch = new Api.Chapter();
+                        ch.itemId = c.optString("item_id");
+                        ch.title = c.optString("title", "未命名章节");
+                        ch.order = c.optInt("order", b.chapters.size() + 1);
+                        ch.locked = false;
+                        if (ch.itemId.isEmpty()) continue;
+                        b.chapters.add(ch);
+                    }
+                    saveDirectory(b);
+                    prefs.edit().putString("name_" + bookId, b.bookName).apply();
+                    String cover = rec.optString("cover", "");
+                    if (!cover.isEmpty()) {
+                        prefs.edit().putString("cover_" + bookId, cover).apply();
+                    }
+                    final Api.Book fb = b;
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            loadingDone();
+                            MainActivity.this.book = fb;
+                            readerCameFromList = false;
+                            readerControlsShown = false;
+                            pendingRestoreOrder = prefs.getInt("pos_" + bookId, -1);
+                            pendingRestoreOffset = prefs.getInt("off_" + bookId, 0);
+                            showReader(savedChapterIndex(fb, -1));
+                        }
+                    });
+                } catch (final Exception e) {
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            loadingDone();
+                            String why = shortError(e);
+                            toast("打开失败：" + why);
+                            if (page == PAGE_FIND) {
+                                setFindBusy(false, "打开失败：" + why);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /** 书源书正文：itemId 就是章节地址。 */
+    private Api.Content fetchLegadoChapter(String bookId, Api.Chapter ch) {
+        JSONObject rec = new LegadoSource.BookStore(this).get(bookId);
+        if (rec == null) return null;
+        LegadoSource src = findSource(rec.optString("source"));
+        if (src == null) return null;
+        try {
+            String text = new LegadoEngine(getApplicationContext(), src)
+                    .chapterText(ch.itemId);
+            if (text == null || text.isEmpty()) return null;
+            Api.Content c = new Api.Content();
+            c.title = ch.title;
+            c.text = text;
+            c.wordNumber = text.length();
+            c.trial = false;
+            return c;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private Api.Book directoryWithCache(String bookId) throws Exception {
@@ -2084,6 +2257,9 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_IMPORT && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             importFile(data.getData());
+        } else if (requestCode == REQ_IMPORT_SOURCE && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            handleSourceFile(data.getData());
         }
     }
 
@@ -2613,6 +2789,19 @@ public class MainActivity extends Activity {
         findStatus.setText(findStatusText);
         findProgress.setVisibility(View.GONE);
         findSearchBtn.setEnabled(true);
+        TextView srcBtn = findViewById(R.id.btn_sources);
+        TextView expBtn = findViewById(R.id.btn_explore);
+        if (srcBtn != null) {
+            srcBtn.setText("书源 (" + LegadoSource.load(this).size() + ")");
+            srcBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showSourcesDialog(); }
+            });
+        }
+        if (expBtn != null) {
+            expBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showExploreMenu(); }
+            });
+        }
         if (!findLastQuery.isEmpty()) {
             input.setText(findLastQuery);
             input.setSelection(input.getText().length());
@@ -2738,6 +2927,7 @@ public class MainActivity extends Activity {
             return;
         }
         findLastQuery = keyword;
+        exploreMode = false;
         EditText box = findViewById(R.id.input_find);
         if (box != null && !keyword.equals(box.getText().toString())) {
             box.setText(keyword);
@@ -2786,11 +2976,18 @@ public class MainActivity extends Activity {
                 }
             }
         });
+        // 同时搜已启用的书源，结果带来源名追加到列表
+        searchLegadoSources(keyword, token);
     }
 
     /** 搜索 / 加载更多的状态文案。 */
     private String findSummary() {
         int n = findResults.size();
+        if (exploreMode) {
+            return "发现「" + exploreCatTitle + "」（" + exploreSourceName
+                    + "）：已显示 " + n + " 本"
+                    + (exploreHasMore ? "，滑到底加载更多" : "");
+        }
         if (findKeyword.isEmpty()) return findStatusText;
         if (!findPaged) {
             return "搜索「" + findKeyword + "」：" + n + " 本（网页搜索，结果有限）";
@@ -2806,6 +3003,11 @@ public class MainActivity extends Activity {
 
     /** 滑到列表底部时自动加载下一页。 */
     private void loadMoreFind() {
+        if (exploreMode) {
+            if (findLoadingMore || !exploreHasMore) return;
+            loadExplorePage(findToken, exploreNextPage);
+            return;
+        }
         if (findLoadingMore || !findHasMore || findKeyword.isEmpty()) return;
         final String keyword = findKeyword;
         final int offset = findOffset;
@@ -2893,6 +3095,10 @@ public class MainActivity extends Activity {
             toast("先在目录页打开一本书，或点结果右侧的「相似」");
             return;
         }
+        if (LegadoSource.isLegadoId(bookId)) {
+            toast("书源书暂不支持找相似");
+            return;
+        }
 
         final String label = name;
         final int token = ++findToken;
@@ -2926,6 +3132,7 @@ public class MainActivity extends Activity {
         findResults.clear();
         findResults.addAll(rows);
         findKeyword = "";
+        exploreMode = false;
         findOffset = 0;
         findHasMore = false;
         findPaged = false;
@@ -2935,6 +3142,362 @@ public class MainActivity extends Activity {
         findScrollPos = 0;
         findScrollTop = 0;
         if (findAdapter != null) findAdapter.notifyDataSetChanged();
+    }
+
+    // ---------------------------------------------------------------- 书源（legado）
+
+    private LegadoSource findSource(String name) {
+        if (name == null || name.isEmpty()) return null;
+        for (LegadoSource s : LegadoSource.load(this)) {
+            if (s.name.equals(name) && s.enabled) return s;
+        }
+        return null;
+    }
+
+    private boolean isLegadoBook(String bookId) {
+        if (!LegadoSource.isLegadoId(bookId)) return false;
+        return new LegadoSource.BookStore(this).get(bookId) != null;
+    }
+
+    /** 书源搜索结果转 Api.BookInfo，并写书库映射（bookId → 书源 / 书地址）。 */
+    private Api.BookInfo legadoToBookInfo(LegadoSource src, JSONObject info,
+                                          LegadoSource.BookStore store) {
+        try {
+            String bookUrl = info.optString("bookUrl", "").trim();
+            String name = info.optString("name", "").trim();
+            if (bookUrl.isEmpty() || name.isEmpty()) return null;
+            String bid = LegadoSource.bookId(src.name, bookUrl);
+            JSONObject rec = new JSONObject();
+            rec.put("source", src.name);
+            rec.put("sourceUrl", src.url);
+            rec.put("bookUrl", bookUrl);
+            rec.put("tocUrl", info.optString("tocUrl", bookUrl));
+            rec.put("cover", info.optString("coverUrl", ""));
+            rec.put("name", name);
+            rec.put("author", info.optString("author", ""));
+            store.put(bid, rec);
+
+            Api.BookInfo b = new Api.BookInfo();
+            b.bookId = bid;
+            b.bookName = name;
+            b.author = LegadoHttp.cleanAuthor(info.optString("author", ""));
+            b.abstractText = info.optString("intro", "").trim();
+            String kind = info.optString("kind", "").trim();
+            if (!kind.isEmpty()) {
+                for (String t : kind.split("[,，\\s]+")) {
+                    if (!t.isEmpty() && b.tags.size() < 4) b.tags.add(t);
+                }
+            }
+            b.lastChapter = info.optString("lastChapter", "");
+            b.wordNumber = parseWordCount(info.optString("wordCount", ""));
+            b.coverUrl = info.optString("coverUrl", "");
+            b.source = src.name;
+            b.sourceUrl = src.url;
+            return b;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static long parseWordCount(String text) {
+        if (text == null) return 0;
+        try {
+            String t = text.trim().replace(",", "");
+            double v = 0;
+            Matcher m = Pattern
+                    .compile("([\\d.]+)\\s*([万wW千bB]?)").matcher(t);
+            if (m.find()) {
+                v = Double.parseDouble(m.group(1));
+                String unit = m.group(2);
+                if ("万".equals(unit) || "w".equalsIgnoreCase(unit)) v *= 10000;
+                else if ("千".equals(unit) || "b".equalsIgnoreCase(unit)) v *= 1000;
+            }
+            return (long) v;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** 并行搜所有已启用的书源，结果逐源追加到找书列表。 */
+    private void searchLegadoSources(final String keyword, final int token) {
+        final List<LegadoSource> sources = LegadoSource.enabled(this);
+        if (sources.isEmpty()) return;
+        final LegadoSource.BookStore store = new LegadoSource.BookStore(this);
+        for (final LegadoSource src : sources) {
+            legadoPool.execute(new Runnable() {
+                @Override public void run() {
+                    List<Api.BookInfo> rows = new ArrayList<>();
+                    String err = "";
+                    try {
+                        LegadoEngine engine = new LegadoEngine(
+                                getApplicationContext(), src);
+                        List<JSONObject> found = engine.search(keyword, 1, 12);
+                        for (JSONObject info : found) {
+                            Api.BookInfo b = legadoToBookInfo(src, info, store);
+                            if (b != null) rows.add(b);
+                        }
+                    } catch (Exception e) {
+                        err = e.getMessage() == null ? "失败" : e.getMessage();
+                    }
+                    final List<Api.BookInfo> fr = rows;
+                    final String fe = err;
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (token != findToken || page != PAGE_FIND
+                                    || exploreMode) return;
+                            if (!fr.isEmpty()) {
+                                appendFindRows(fr);
+                                setFindBusy(false, "「" + src.name + "」搜到 "
+                                        + fr.size() + " 本 · " + findSummary());
+                            } else if (!fe.isEmpty()) {
+                                setFindBusy(false,
+                                        "「" + src.name + "」" + shortError(
+                                                new Exception(fe)));
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    /** 书源管理：列表点按切换启停，可从剪贴板或文件导入。 */
+    private void showSourcesDialog() {
+        final List<LegadoSource> sources = LegadoSource.load(this);
+        if (sources.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("书源")
+                    .setMessage("还没有导入书源。\n\n在阅读 App 里复制 legado 书源 JSON，"
+                            + "再点「从剪贴板导入」；或把书源文件存到手机后点「从文件导入」。")
+                    .setPositiveButton("从剪贴板导入", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            importSourcesFromClipboard();
+                        }
+                    })
+                    .setNeutralButton("从文件导入", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            pickSourceFile();
+                        }
+                    })
+                    .setNegativeButton("关闭", null)
+                    .show();
+            return;
+        }
+        final List<String> labels = new ArrayList<>();
+        for (LegadoSource s : sources) {
+            labels.add((s.enabled ? "✓ " : "✗ ") + s.name);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("书源（点书源启停）")
+                .setItems(labels.toArray(new String[0]),
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                showSourceActions(sources.get(w));
+                            }
+                        })
+                .setPositiveButton("从剪贴板导入", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        importSourcesFromClipboard();
+                    }
+                })
+                .setNeutralButton("从文件导入", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        pickSourceFile();
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void showSourceActions(final LegadoSource s) {
+        new AlertDialog.Builder(this)
+                .setTitle(s.name)
+                .setItems(new String[]{
+                        s.enabled ? "停用" : "启用", "删除"},
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                List<LegadoSource> list = LegadoSource.load(
+                                        getApplicationContext());
+                                for (java.util.Iterator<LegadoSource> it
+                                        = list.iterator(); it.hasNext(); ) {
+                                    LegadoSource x = it.next();
+                                    if (!x.url.equals(s.url)) continue;
+                                    if (w == 0) {
+                                        x.enabled = !x.enabled;
+                                        toast("已" + (x.enabled ? "启用" : "停用")
+                                                + "「" + x.name + "」");
+                                    } else {
+                                        it.remove();
+                                        toast("已删除「" + x.name + "」");
+                                    }
+                                    break;
+                                }
+                                LegadoSource.save(getApplicationContext(), list);
+                            }
+                        })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void importSourcesFromClipboard() {
+        String text = clipboardText();
+        if (text.isEmpty()) {
+            toast("剪贴板是空的，先复制书源 JSON");
+            return;
+        }
+        JSONObject res = LegadoSource.importText(this, text);
+        int added = res.optInt("added");
+        int updated = res.optInt("updated");
+        String errors = res.optString("errors", "");
+        String msg = "导入书源：新增 " + added + "，更新 " + updated;
+        if (!errors.isEmpty()) msg += "\n" + errors.split("\n")[0];
+        toast(msg);
+    }
+
+    private void pickSourceFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_SOURCE);
+    }
+
+    private void handleSourceFile(android.net.Uri uri) {
+        try {
+            java.io.InputStream in = getContentResolver().openInputStream(uri);
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] tmp = new byte[8192];
+            int n;
+            while ((n = in.read(tmp)) > 0) buf.write(tmp, 0, n);
+            in.close();
+            String text = new String(buf.toByteArray(), "UTF-8");
+            JSONObject res = LegadoSource.importText(this, text);
+            int added = res.optInt("added");
+            int updated = res.optInt("updated");
+            String errors = res.optString("errors", "");
+            String msg = "导入书源：新增 " + added + "，更新 " + updated;
+            if (!errors.isEmpty()) msg += "\n" + errors.split("\n")[0];
+            toast(msg);
+        } catch (Exception e) {
+            toast("导入失败：" + e.getMessage());
+        }
+    }
+
+    /** 发现页：列出所有书源的分类，选一个开始浏览。 */
+    private void showExploreMenu() {
+        final List<LegadoSource> sources = LegadoSource.enabled(this);
+        if (sources.isEmpty()) {
+            toast("还没有书源，先点「书源」导入");
+            return;
+        }
+        setFindBusy(true, "正在读取发现页分类…");
+        legadoPool.execute(new Runnable() {
+            @Override public void run() {
+                final List<String> labels = new ArrayList<>();
+                final List<String[]> picks = new ArrayList<>();
+                for (LegadoSource src : sources) {
+                    try {
+                        LegadoEngine engine = new LegadoEngine(
+                                getApplicationContext(), src);
+                        List<JSONObject> cats = engine.exploreCategories();
+                        for (JSONObject c : cats) {
+                            String t = c.optString("title", "").trim();
+                            String u = c.optString("url", "").trim();
+                            if (t.isEmpty() || u.isEmpty()) continue;
+                            picks.add(new String[]{src.name, t, u});
+                            labels.add(src.name + " · " + t);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (page != PAGE_FIND) return;
+                        setFindBusy(false, "发现页共 " + picks.size() + " 个分类");
+                        if (picks.isEmpty()) {
+                            toast("这些书源没有可用的发现页");
+                            return;
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("发现 · 选择分类")
+                                .setItems(labels.toArray(new String[0]),
+                                        new DialogInterface.OnClickListener() {
+                                            @Override public void onClick(
+                                                    DialogInterface d, int w) {
+                                                String[] p = picks.get(w);
+                                                startExplore(p[0], p[1], p[2]);
+                                            }
+                                        })
+                                .setNegativeButton("取消", null)
+                                .show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void startExplore(String srcName, String catTitle, String catUrl) {
+        final int token = ++findToken;
+        exploreMode = true;
+        exploreSourceName = srcName;
+        exploreCatTitle = catTitle;
+        exploreCatUrl = catUrl;
+        exploreNextPage = 2;
+        exploreHasMore = false;
+        findKeyword = "";
+        findLastQuery = "发现：" + catTitle;
+        findResults.clear();
+        findScrollPos = 0;
+        findScrollTop = 0;
+        if (findAdapter != null) findAdapter.notifyDataSetChanged();
+        loadExplorePage(token, 1);
+    }
+
+    private void loadExplorePage(final int token, final int pageNo) {
+        if (findLoadingMore) return;
+        findLoadingMore = true;
+        final String srcName = exploreSourceName;
+        final String catUrl = exploreCatUrl;
+        setFindBusy(true, "正在加载「" + exploreCatTitle + "」第 " + pageNo + " 页…");
+        legadoPool.execute(new Runnable() {
+            @Override public void run() {
+                List<Api.BookInfo> rows = new ArrayList<>();
+                String err = "";
+                try {
+                    LegadoSource src = findSource(srcName);
+                    if (src == null) throw new Exception("书源不存在或已停用");
+                    LegadoEngine engine = new LegadoEngine(
+                            getApplicationContext(), src);
+                    List<JSONObject> found = engine.explore(catUrl, pageNo, 40);
+                    LegadoSource.BookStore store = new LegadoSource.BookStore(
+                            getApplicationContext());
+                    for (JSONObject info : found) {
+                        Api.BookInfo b = legadoToBookInfo(src, info, store);
+                        if (b != null) rows.add(b);
+                    }
+                } catch (Exception e) {
+                    err = e.getMessage() == null ? "失败" : e.getMessage();
+                }
+                final List<Api.BookInfo> fr = rows;
+                final String fe = err;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != findToken || page != PAGE_FIND
+                                || !exploreMode) return;
+                        int before = findResults.size();
+                        appendFindRows(fr);
+                        boolean added = findResults.size() > before;
+                        exploreNextPage = pageNo + 1;
+                        exploreHasMore = added && fr.size() >= 40;
+                        findHasMore = exploreHasMore;   // 滚动监听用这个触发加载
+                        findLoadingMore = false;
+                        setFindBusy(false, fe.isEmpty() ? findSummary()
+                                : findSummary() + " · " + shortError(
+                                new Exception(fe)));
+                        maybeLoadMoreForShortList();
+                    }
+                });
+            }
+        });
     }
 
     // ---------------------------------------------------------------- 推荐页
@@ -3329,6 +3892,7 @@ public class MainActivity extends Activity {
             TextView stats = view.findViewById(R.id.tv_book_stats);
             TextView abs = view.findViewById(R.id.tv_book_abstract);
             TextView similar = view.findViewById(R.id.btn_book_similar);
+            ImageView cover = view.findViewById(R.id.img_book_cover);
 
             name.setText("《" + b.bookName + "》");
             boolean done = new File(getCacheDir(), "imported_" + b.bookId).exists();
@@ -3336,8 +3900,18 @@ public class MainActivity extends Activity {
             String tags = joinText(b.tags, 4);
             String reason = b.reason == null || b.reason.trim().isEmpty()
                     ? "" : b.reason.trim() + " · ";
-            meta.setText(reason + (done ? "已导入全本 · " : "") + status
-                    + (tags.isEmpty() ? "" : " · " + tags));
+            String metaText;
+            if (b.source != null && !b.source.isEmpty()) {
+                // 书源书：来源优先展示，附带分类与本机缓存
+                metaText = "来源：" + b.source
+                        + (tags.isEmpty() ? "" : " · " + tags);
+                int cached = cachedChapterCount(b.bookId);
+                if (cached > 0) metaText += " · 本机 " + cached + " 章";
+            } else {
+                metaText = reason + (done ? "已导入全本 · " : "") + status
+                        + (tags.isEmpty() ? "" : " · " + tags);
+            }
+            meta.setText(metaText);
 
             List<String> nums = new ArrayList<>();
             if (b.wordNumber > 0) nums.add(formatCount(b.wordNumber, "字"));
@@ -3349,6 +3923,9 @@ public class MainActivity extends Activity {
             String abstractText = b.abstractText.replaceAll("\\s+", " ").trim();
             abs.setText(abstractText);
             abs.setVisibility(abstractText.isEmpty() ? View.GONE : View.VISIBLE);
+
+            Covers.loadInto(MainActivity.this, cover, b.bookId, b.coverUrl,
+                    b.sourceUrl == null ? "" : b.sourceUrl, b.bookName);
 
             similar.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -3390,6 +3967,7 @@ public class MainActivity extends Activity {
             TextView stats = view.findViewById(R.id.tv_book_stats);
             TextView abs = view.findViewById(R.id.tv_book_abstract);
             TextView similar = view.findViewById(R.id.btn_book_similar);
+            ImageView cover = view.findViewById(R.id.img_book_cover);
 
             name.setText("《" + b.bookName + "》");
             boolean done = new File(getCacheDir(), "imported_" + b.bookId).exists();
@@ -3410,6 +3988,9 @@ public class MainActivity extends Activity {
             String abstractText = b.abstractText.replaceAll("\\s+", " ").trim();
             abs.setText(abstractText);
             abs.setVisibility(abstractText.isEmpty() ? View.GONE : View.VISIBLE);
+
+            Covers.loadInto(MainActivity.this, cover, b.bookId, b.coverUrl,
+                    b.sourceUrl == null ? "" : b.sourceUrl, b.bookName);
 
             similar.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -3991,17 +4572,21 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 Api.Content c = null;
                 final boolean web = isWebImported(book.bookId);
+                final boolean legado = !web && isLegadoBook(book.bookId);
+                if (legado) {
+                    c = fetchLegadoChapter(book.bookId, ch);
+                }
                 if (web) {
                     c = fetchWebChapter(book.bookId, ch);
                 }
-                if (!web && local && ch.locked) {
+                if (!web && !legado && local && ch.locked) {
                     try {
                         c = MobileApi.chapter(
                                 book.bookId, ch.itemId, ch.title, decoder);
                     } catch (Exception ignored) {
                     }
                 }
-                if (!web && c == null) {
+                if (!web && !legado && c == null) {
                     try {
                         c = Api.chapter(ch.itemId, decoder);
                         if (c.text == null || c.text.isEmpty()) c = null;
@@ -4009,7 +4594,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 // 网页只给试读片段时，改走本机签名
-                if (!web && local && (c == null || c.trial) && !(ch.locked && c != null)) {
+                if (!web && !legado && local && (c == null || c.trial) && !(ch.locked && c != null)) {
                     try {
                         Api.Content full = MobileApi.chapter(
                                 book.bookId, ch.itemId, ch.title, decoder);
@@ -4257,6 +4842,53 @@ public class MainActivity extends Activity {
         s.updated = System.currentTimeMillis();
         list.add(0, s);
         saveShelf(list);
+        fetchCoverIfMissing(bookId);
+    }
+
+    /** 书架上没有封面时后台补一份（番茄书查详情页，书源书用搜索结果的封面）。 */
+    private void fetchCoverIfMissing(final String bookId) {
+        if (pendingCoverFetch.contains(bookId)) return;
+        if (!prefs.getString("cover_" + bookId, "").isEmpty()) return;
+        if (isLegadoBook(bookId)) {
+            JSONObject rec = new LegadoSource.BookStore(this).get(bookId);
+            String cover = rec == null ? "" : rec.optString("cover", "");
+            if (!cover.isEmpty()) {
+                prefs.edit().putString("cover_" + bookId, cover).apply();
+            }
+            return;
+        }
+        if (!bookId.matches("\\d{6,}")) return;
+        pendingCoverFetch.add(bookId);
+        pool.execute(new Runnable() {
+            @Override public void run() {
+                String found = "";
+                try {
+                    found = Api.bookInfo(bookId).coverUrl;
+                } catch (Exception ignored) {
+                }
+                if (!found.isEmpty()) {
+                    prefs.edit().putString("cover_" + bookId, found).apply();
+                }
+                pendingCoverFetch.remove(bookId);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (page == PAGE_HOME && shelfAdapter != null) {
+                            shelfAdapter.notifyDataSetChanged();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void bindShelfCover(ImageView iv, ShelfBook s) {
+        String url = prefs.getString("cover_" + s.bookId, "");
+        if (url.isEmpty()) {
+            // 没有封面：懒补一份，不阻塞列表渲染
+            fetchCoverIfMissing(s.bookId);
+        }
+        Covers.loadInto(this, iv, s.bookId, url,
+                "https://fanqienovel.com/", s.name);
     }
 
     /** 后台统计每本书的完整正文缓存，统计好一本刷新一次列表。 */
@@ -4384,7 +5016,9 @@ public class MainActivity extends Activity {
             TextView rename = view.findViewById(R.id.btn_shelf_rename);
             TextView newHint = view.findViewById(R.id.tv_shelf_new);
             View content = view.findViewById(R.id.shelf_content);
+            ImageView shelfCover = view.findViewById(R.id.img_shelf_cover);
 
+            bindShelfCover(shelfCover, s);
             content.setTranslationX(i == openShelfPos ? -dp(SHELF_ACTION_WIDTH_DP) : 0);
             name.setText("《" + shelfDisplayName(s) + "》");
             if (s.order > 0) {
@@ -4442,6 +5076,10 @@ public class MainActivity extends Activity {
             toast("正在停止下载…");
             return;
         }
+        if (isLegadoBook(book.bookId)) {
+            startLegadoDownload(book);
+            return;
+        }
         if (isWebImported(book.bookId) && !isImported(book.bookId)
                 && !(importing && bookIdEquals(importingBookId, book.bookId))) {
             resumeWebImport(book.bookId, book.bookName);
@@ -4452,6 +5090,80 @@ public class MainActivity extends Activity {
             return;
         }
         startDownload(book);
+    }
+
+    /** 书源书整本下载：逐章走 ruleContent（含正文翻页），缓存到本机。 */
+    private void startLegadoDownload(final Api.Book target) {
+        final String bookId = target.bookId;
+        downloading = true;
+        downloadCancel = false;
+        downloadBookId = bookId;
+        downloadProgressText = "准备下载…";
+        if (downloadBtn != null) downloadBtn.setText("停止");
+        if (dlText != null) {
+            dlText.setVisibility(View.VISIBLE);
+            dlText.setText(downloadProgressText);
+        }
+
+        downloadPool.execute(new Runnable() {
+            @Override public void run() {
+                final int total = target.chapters.size();
+                int ok = 0;
+                int fail = 0;
+                String firstFail = "";
+                for (Api.Chapter ch : target.chapters) {
+                    if (downloadCancel) break;
+                    Api.Content existing = readChapterCache(bookId, ch.order);
+                    if (existing != null && !existing.trial
+                            && existing.text != null && !existing.text.isEmpty()) {
+                        ok++;
+                        continue;
+                    }
+                    Api.Content c = fetchLegadoChapter(bookId, ch);
+                    if (c != null && c.text != null && !c.text.isEmpty()) {
+                        writeChapterCache(bookId, ch.order, c);
+                        memCache.put(bookId + ":" + ch.order, c);
+                        ok++;
+                    } else {
+                        fail++;
+                        if (firstFail.isEmpty()) {
+                            firstFail = "第" + ch.order + "章 取不到正文";
+                        }
+                    }
+                    postDownloadProgress(bookId, total, ok, fail);
+                    sleepQuietly(150);
+                }
+                if (!downloadCancel && fail == 0) {
+                    prefs.edit().putInt("known_last_" + bookId,
+                            lastOrder(target.chapters)).apply();
+                }
+                final boolean cancelled = downloadCancel;
+                final int okF = ok;
+                final int failF = fail;
+                final String failHint = firstFail;
+                downloading = false;
+                downloadCancel = false;
+                downloadBookId = "";
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (book != null && book.bookId.equals(bookId)) {
+                            if (page == PAGE_LIST) {
+                                TextView count = findViewById(R.id.tv_count);
+                                if (count != null) updateChapterCount(count, book);
+                            }
+                            if (downloadBtn != null) downloadBtn.setText("更新");
+                        }
+                        if (dlText != null) {
+                            dlText.setText((cancelled ? "已停止 · " : "下载完成 · ")
+                                    + "成功 " + okF + " 章，失败 " + failF + " 章"
+                                    + (failHint.isEmpty() ? "" : " · " + failHint));
+                        }
+                        toast((cancelled ? "已停止下载" : "下载完成")
+                                + "：成功 " + okF + " 章，失败 " + failF + " 章");
+                    }
+                });
+            }
+        });
     }
 
     private void startDownload(final Api.Book target) {

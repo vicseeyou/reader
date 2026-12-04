@@ -72,6 +72,9 @@ public class Api {
         public String gender = "";   // 1=男频 0=女频 2=出版（官方字段）
         public String reason = "";   // 推荐来源，如「猜你喜欢」，仅推荐页使用
         public int overlap;   // 与源书的标签重合数，仅用于排序
+        public String coverUrl = "";   // 封面（番茄 thumbUrl / 书源 coverUrl）
+        public String source = "";     // 来源名，书源搜索 / 发现结果非空
+        public String sourceUrl = "";  // 书源地址
     }
 
     private static HttpURLConnection open(String url) throws IOException {
@@ -205,6 +208,8 @@ public class Api {
         info.creationStatus = data.optString("creationStatus");
         info.lastChapter = data.optString("lastChapterTitle");
         info.category = data.optString("category");
+        info.coverUrl = data.optString("thumbUrl",
+                data.optString("coverUrl", ""));
 
         // 主分类 / 主题标签（Dim=10）优先，玄幻、穿越这类大类放后面
         List<JSONObject> main = new ArrayList<>();
