@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""番茄小说阅读器 —— 本地桌面小窗口。
+"""阅读器 —— 本地桌面小窗口。
 
 功能：
   · 输入 book_id 打开一本书；也可按书名搜索（「找书」按钮）
@@ -1430,7 +1430,7 @@ class ReaderWindow(QMainWindow):
         self._cont_rendering = False
         self._last_touch = 0.0
 
-        self.setWindowTitle("番茄阅读器")
+        self.setWindowTitle("阅读器")
         self.resize(1040, 720)
         self.setMinimumSize(760, 520)
 
@@ -2143,7 +2143,7 @@ class ReaderWindow(QMainWindow):
         self.progress_label.setText("—")
         self.count_label.setText("尚未打开书籍")
         self.title_label.setText("")
-        self.setWindowTitle("番茄阅读器")
+        self.setWindowTitle("阅读器")
         self.reader.setHtml("")
         self._update_fav_btn()
         self._update_download_btn()
@@ -2162,7 +2162,7 @@ class ReaderWindow(QMainWindow):
 
         title = f"《{name}》" if name else f"《{bid}》"
         self.title_label.setText(title)
-        self.setWindowTitle(f"{title} - 番茄阅读器")
+        self.setWindowTitle(f"{title} - 阅读器")
 
         cached = len(self.local[0]) if self.local else 0
         self.count_label.setText(f"共 {len(rows)} 章 · 本地缓存 {cached} 章")
@@ -3039,7 +3039,7 @@ class FindBookDialog(QDialog):
 
 def main() -> None:
     app = QApplication(sys.argv)
-    app.setApplicationName("番茄阅读器")
+    app.setApplicationName("阅读器")
     app.setFont(QFont("Source Han Sans SC", 10))
     win = ReaderWindow()
     win.show()

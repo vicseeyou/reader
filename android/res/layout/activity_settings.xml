@@ -180,7 +180,7 @@
         android:paddingLeft="20dp"
         android:paddingTop="26dp"
         android:paddingRight="20dp"
-        android:text="番茄阅读器\n搜索、书架、整本下载和深色模式都在手机本地完成。"
+        android:text="阅读器\n搜索、书架、整本下载和深色模式都在手机本地完成。"
         android:textColor="@color/muted"
         android:textSize="12sp" />
 </LinearLayout>

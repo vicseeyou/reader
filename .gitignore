@@ -39,7 +39,7 @@ android/build/
 android/debug.keystore
 
 # 本机专用的桌面启动器（用 .desktop.example 生成自己的）
-番茄阅读器.desktop
+阅读器.desktop
 
 # ============ 编辑器 / 系统 ============
 .DS_Store

@@ -58,7 +58,7 @@ public class ImportService extends Service {
                 (NotificationManager) c.getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
         nm.cancel(NOTIFY_ID);
-        nm.notify(DONE_ID, build(c, "番茄阅读器", message, false,
+        nm.notify(DONE_ID, build(c, "阅读器", message, false,
                 android.R.drawable.stat_sys_download_done));
     }
 

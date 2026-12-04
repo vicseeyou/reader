@@ -17,7 +17,7 @@ BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
 PLATFORM=$(ls -d "$SDK"/platforms/android-* 2>/dev/null | sort -V | tail -1)/android.jar
 [ -f "$PLATFORM" ] || { echo "找不到 android.jar，先装：sdkmanager 'platforms;android-34'"; exit 1; }
 
-OUT="$PROJECT/番茄阅读器.apk"
+OUT="$PROJECT/阅读器.apk"
 BUILD="build"
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex"

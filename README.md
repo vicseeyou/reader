@@ -1,4 +1,4 @@
-# 番茄阅读器
+# 阅读器
 
 一个本地运行的小说阅读器，包含 **Linux 桌面版** 和 **Android 版** 两个客户端：
 
@@ -56,7 +56,7 @@
 | `logs/`、`target/`、`vendor/*.log` | 运行日志 |
 | `android/build/`、`*.apk` | 构建产物 |
 | `android/debug.keystore` | 调试签名，`build_apk.sh` 缺失时会自动生成 |
-| `番茄阅读器.desktop` | 本机桌面启动器，参考 `番茄阅读器.desktop.example` |
+| `阅读器.desktop` | 本机桌面启动器，参考 `阅读器.desktop.example` |
 
 第三方签名 jar 可参考 [mtongle/fqnovel-unidbg](https://github.com/mtongle/fqnovel-unidbg) 获取，放到 `vendor/` 下即可。
 
@@ -81,7 +81,7 @@ python3 -m venv .venv
 桌面启动器：
 
 ```bash
-cp 番茄阅读器.desktop.example 番茄阅读器.desktop
+cp 阅读器.desktop.example 阅读器.desktop
 # 编辑 Exec / Path 为你的实际项目路径
 ```
 
@@ -99,7 +99,7 @@ cd android
 ./build_apk.sh
 ```
 
-产物在项目根目录：`番茄阅读器.apk`。
+产物在项目根目录：`阅读器.apk`。
 
 Android 版的签名在手机本地完成，依赖：
 
