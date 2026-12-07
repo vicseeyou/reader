@@ -34,11 +34,19 @@ public class ImportService extends Service {
         else c.startService(i);
     }
 
-    public static void update(Context c, String title, int done, int total) {
+    /**
+     * 更新导入通知。多本同时导入时标题显示「正在导入 N 本」，
+     * 正文显示当前这本书的进度。
+     */
+    public static void update(Context c, String title, int done, int total,
+                              int runningCount) {
         NotificationManager nm =
                 (NotificationManager) c.getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
-        nm.notify(NOTIFY_ID, build(c, "正在导入《" + title + "》",
+        String head = runningCount > 1
+                ? "正在导入 " + runningCount + " 本"
+                : "正在导入《" + title + "》";
+        nm.notify(NOTIFY_ID, build(c, head,
                 progressText(done, total), true, android.R.drawable.stat_sys_download));
     }
 

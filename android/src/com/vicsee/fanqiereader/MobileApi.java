@@ -172,8 +172,28 @@ public final class MobileApi {
     public static Map<String, Api.Content> chapterBatch(String bookId,
                                                         List<Api.Chapter> chapters,
                                                         PuaDecoder decoder) throws Exception {
-        Map<String, Api.Content> out = new LinkedHashMap<>();
-        if (chapters == null || chapters.isEmpty()) return out;
+        return chapterBatchWithFailures(bookId, chapters, decoder).contents;
+    }
+
+    /** 批量取正文的结果：成功的正文 + 取不到的章节（item_id 列表）。 */
+    public static final class BatchResult {
+        /** item_id -> 正文 */
+        public final Map<String, Api.Content> contents = new LinkedHashMap<>();
+        /** 服务端返回了但解密失败的 item_id */
+        public final List<String> decodeFailed = new ArrayList<>();
+        /** 服务端压根没返回的 item_id */
+        public final List<String> missing = new ArrayList<>();
+    }
+
+    /**
+     * 批量取正文，并如实报告哪些章节没拿到。
+     * 单章解密失败不再静默忽略，调用方可以据此重试，避免章节永久缺失。
+     */
+    public static BatchResult chapterBatchWithFailures(String bookId,
+                                                       List<Api.Chapter> chapters,
+                                                       PuaDecoder decoder) throws Exception {
+        BatchResult res = new BatchResult();
+        if (chapters == null || chapters.isEmpty()) return res;
         synchronized (LOCK) {
             synthesizeCertIfNeeded();
             ensureRegistered();
@@ -188,21 +208,31 @@ public final class MobileApi {
                 }
             }
             try {
-                return fetchBatch(bookId, chapters, key, decoder);
+                fetchBatch(bookId, chapters, key, decoder, res);
             } catch (IOException first) {
                 if (isAccessDenied(first)) {
                     // 服务端按设备限流/风控：换一台新设备重试
                     rotateDevice();
                     key = registerKey();
-                    return fetchBatch(bookId, chapters, key, decoder);
+                    fetchBatch(bookId, chapters, key, decoder, res);
+                } else {
+                    // 缓存的 key 可能已失效，重新注册一次
+                    aesKey = null;
+                    prefs().edit().remove("mobile_key_" + did).apply();
+                    key = registerKey();
+                    fetchBatch(bookId, chapters, key, decoder, res);
                 }
-                // 缓存的 key 可能已失效，重新注册一次
-                aesKey = null;
-                prefs().edit().remove("mobile_key_" + did).apply();
-                key = registerKey();
-                return fetchBatch(bookId, chapters, key, decoder);
             }
         }
+        // 服务端没返回的也算缺章
+        for (Api.Chapter ch : chapters) {
+            if (!res.contents.containsKey(ch.itemId)
+                    && !res.decodeFailed.contains(ch.itemId)
+                    && !res.missing.contains(ch.itemId)) {
+                res.missing.add(ch.itemId);
+            }
+        }
+        return res;
     }
 
     private static boolean isAccessDenied(Exception e) {
@@ -922,10 +952,10 @@ public final class MobileApi {
         return aesKey;
     }
 
-    private static Map<String, Api.Content> fetchBatch(String bookId,
-                                                       List<Api.Chapter> chapters,
-                                                       String key, PuaDecoder decoder)
-            throws Exception {
+    private static void fetchBatch(String bookId,
+                                   List<Api.Chapter> chapters,
+                                   String key, PuaDecoder decoder,
+                                   BatchResult res) throws Exception {
         LinkedHashMap<String, String> extra = new LinkedHashMap<>();
         StringBuilder ids = new StringBuilder();
         for (Api.Chapter c : chapters) {
@@ -942,20 +972,23 @@ public final class MobileApi {
             throw new IOException("正文接口 code=" + code + " " + resp.optString("message"));
         }
         JSONObject data = resp.optJSONObject("data");
-        Map<String, Api.Content> out = new LinkedHashMap<>();
-        if (data == null) return out;
+        if (data == null) {
+            res.missing.clear();
+            for (Api.Chapter ch : chapters) res.missing.add(ch.itemId);
+            return;
+        }
         for (Api.Chapter ch : chapters) {
             JSONObject entry = data.optJSONObject(ch.itemId);
             if (entry == null) continue;
             String content = entry.optString("content");
             if (content.isEmpty() || content.equals("Invalid")) continue;
             try {
-                out.put(ch.itemId, decodeEntry(entry, ch.title, key, decoder));
-            } catch (Exception ignored) {
-                // 单章解密失败不影响其它章节
+                res.contents.put(ch.itemId, decodeEntry(entry, ch.title, key, decoder));
+            } catch (Exception e) {
+                // 单章解密失败：记下来让调用方重试，不能静默丢掉
+                res.decodeFailed.add(ch.itemId);
             }
         }
-        return out;
     }
 
     private static Api.Content decodeEntry(JSONObject entry, String chapterTitle,
