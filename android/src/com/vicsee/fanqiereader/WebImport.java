@@ -52,6 +52,8 @@ public final class WebImport {
         public String author = "";
         public String intro = "";
         public String category = "";
+        /** 书页 og:image 封面地址，可能为空。 */
+        public String coverUrl = "";
         public String fanqieBookId = "";
         /** 多书源导入：来源 id（空 = 通用网页抓取）。 */
         public String sourceId = "";
@@ -226,6 +228,7 @@ public final class WebImport {
         s.author = unescape(meta(html, "og:novel:author"));
         s.category = unescape(meta(html, "og:novel:category"));
         s.intro = unescape(meta(html, "og:description"));
+        s.coverUrl = metaImage(html, bookRoot);
         if (s.title.isEmpty()) s.title = unescape(meta(html, "og:title"));
         if (s.title.isEmpty()) {
             Matcher h1 = Pattern.compile("(?is)<h1[^>]*>(.*?)</h1>").matcher(html);
@@ -528,6 +531,7 @@ public final class WebImport {
         s.author = unescape(meta(html, "og:novel:author"));
         s.category = unescape(meta(html, "og:novel:category"));
         s.intro = unescape(meta(html, "og:description"));
+        s.coverUrl = metaImage(html, bookUrl);
         if (s.title.isEmpty()) s.title = unescape(meta(html, "og:title"));
         if (s.title.isEmpty()) {
             Matcher h1 = Pattern.compile("(?is)<h1[^>]*>(.*?)</h1>").matcher(html);
@@ -1930,6 +1934,15 @@ public final class WebImport {
             }
         }
         return "";
+    }
+
+    /** 书页封面：优先 og:novel:image / og:image，过滤掉数字宽度这类误匹配。 */
+    private static String metaImage(String html, String base) {
+        String cover = meta(html, "og:novel:image");
+        if (cover.isEmpty()) cover = meta(html, "og:image:secure_url");
+        if (cover.isEmpty()) cover = meta(html, "og:image");
+        if (cover.isEmpty() || cover.matches("\\d+")) return "";
+        return absolute(base, unescape(cover));
     }
 
     private static String attr(String attrs, Pattern p) {

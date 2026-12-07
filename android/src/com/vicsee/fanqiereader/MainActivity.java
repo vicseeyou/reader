@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -28,6 +29,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver;
 import android.view.inputmethod.EditorInfo;
 import android.widget.AbsListView;
@@ -35,6 +37,7 @@ import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
@@ -95,6 +98,7 @@ public class MainActivity extends Activity {
 
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
     private final ExecutorService findPool = Executors.newFixedThreadPool(2);
+    private final ExecutorService coverPool = Executors.newFixedThreadPool(2);
     // 番茄整本下载：支持同时下多本
     private final ExecutorService downloadPool = Executors.newFixedThreadPool(MAX_PARALLEL_IMPORT);
     // 导入用固定线程池：最多同时导入 3 本，避免占住阅读页的取正文线程
@@ -178,6 +182,7 @@ public class MainActivity extends Activity {
 
     // 书架页状态
     private final List<ShelfBook> shelfBooks = new ArrayList<>();
+    private final Set<String> coverFetchTried = new HashSet<>();
     private ShelfAdapter shelfAdapter;
     private int shelfToken;
 
@@ -2233,6 +2238,7 @@ public class MainActivity extends Activity {
                     if (total == 0) throw new Exception("没找到章节");
                     final String bookName = src.title.isEmpty() ? "网页导入" : src.title;
                     final String bookId = TextBook.bookId(bookName + "|" + src.url, 0);
+                    rememberCover(bookId, src.coverUrl);
                     final ImportTask task = createImportTask(
                             bookId, bookName, "web", url);
                     // 任务已经建好，名额转交给任务本身
@@ -2299,6 +2305,7 @@ public class MainActivity extends Activity {
                     final String bookId = TextBook.bookId(
                             bookName + "|" + src.id + "|" + bookUrl, 0);
                     if (isImportingBook(bookId)) throw new Exception("这本书正在导入中");
+                    rememberCover(bookId, info.coverUrl);
 
                     WebImport.Source ws = new WebImport.Source();
                     ws.url = bookUrl;
@@ -3236,6 +3243,7 @@ public class MainActivity extends Activity {
                     confirmSourceImport(hit);
                     return;
                 }
+                rememberCover(hit.bookId, hit.coverUrl);
                 returnToFind = true;
                 openBook(hit.bookId);
             }
@@ -3754,6 +3762,7 @@ public class MainActivity extends Activity {
                     confirmSourceImport(hit);
                     return;
                 }
+                rememberCover(hit.bookId, hit.coverUrl);
                 returnToFind = true;
                 findReturnPage = PAGE_RECOMMEND;
                 openBook(hit.bookId);
@@ -5014,6 +5023,7 @@ public class MainActivity extends Activity {
         String bookId = "";
         String name = "";
         String alias = "";   // 书架自定义书名
+        String coverUrl = ""; // 封面地址（存在 prefs cover_<id>）
         int order;
         String title = "";
         long updated;
@@ -5036,6 +5046,7 @@ public class MainActivity extends Activity {
                 s.order = o.optInt("order");
                 s.title = o.optString("title");
                 s.updated = o.optLong("updated");
+                s.coverUrl = prefs.getString("cover_" + s.bookId, "");
                 if (!s.bookId.isEmpty()) out.add(s);
             }
         } catch (Exception ignored) {
@@ -5243,6 +5254,64 @@ public class MainActivity extends Activity {
         saveShelf(list);
     }
 
+    /** 记住封面地址，后面书架直接用；空地址不会覆盖已有封面。 */
+    private void rememberCover(String bookId, String coverUrl) {
+        if (bookId == null || bookId.isEmpty()) return;
+        if (coverUrl == null || coverUrl.trim().isEmpty()) return;
+        prefs.edit().putString("cover_" + bookId, coverUrl.trim()).apply();
+    }
+
+    /** 番茄书没存过封面时，后台查一次书籍详情补上。 */
+    private void fetchFanqieCover(final String bookId) {
+        if (bookId == null || !bookId.matches("\\d{6,}")) return;
+        if (!coverFetchTried.add(bookId)) return;
+        coverPool.execute(new Runnable() {
+            @Override public void run() {
+                String cover = "";
+                try {
+                    Api.BookInfo info = Api.bookInfo(bookId);
+                    cover = info.coverUrl == null ? "" : info.coverUrl.trim();
+                } catch (Exception ignored) {
+                }
+                final String url = cover;
+                if (url.isEmpty()) return;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        prefs.edit().putString("cover_" + bookId, url).apply();
+                        for (ShelfBook s : shelfBooks) {
+                            if (bookId.equals(s.bookId)) s.coverUrl = url;
+                        }
+                        if (page == PAGE_HOME && shelfAdapter != null) {
+                            shelfAdapter.notifyDataSetChanged();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private static String coverLetter(String name) {
+        if (name == null) return "书";
+        String t = name.trim();
+        if (t.isEmpty()) return "书";
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return String.valueOf(c);
+        }
+        char c = t.charAt(0);
+        return Character.isLetterOrDigit(c) ? String.valueOf(c).toUpperCase(Locale.ROOT) : "书";
+    }
+
+    private static final int[] COVER_BG = {
+            0xFFF3E0D5, 0xFFE5E9F2, 0xFFE7EFE1,
+            0xFFF5EBD3, 0xFFEDE3F2, 0xFFE0EFF0,
+    };
+
+    private static int coverColor(String key) {
+        if (key == null) return COVER_BG[0];
+        return COVER_BG[Math.abs(key.hashCode()) % COVER_BG.length];
+    }
+
     /** 后台统计每本书的完整正文缓存，统计好一本刷新一次列表。 */
     private void loadShelfLocalCounts() {
         final int token = ++shelfToken;
@@ -5332,7 +5401,8 @@ public class MainActivity extends Activity {
         new File(getCacheDir(), "imported_" + bookId).delete();
         webMetaFile(bookId).delete();
         webUrlCache.remove(bookId);
-        prefs.edit().remove("pos_" + bookId).remove("name_" + bookId).apply();
+        prefs.edit().remove("pos_" + bookId).remove("name_" + bookId)
+                .remove("cover_" + bookId).apply();
         String prefix = bookId + ":";
         List<String> keys = new ArrayList<>(memCache.keySet());
         for (String k : keys) {
@@ -5363,6 +5433,13 @@ public class MainActivity extends Activity {
         @Override public View getView(int i, View view, ViewGroup parent) {
             if (view == null) {
                 view = getLayoutInflater().inflate(R.layout.item_shelf, parent, false);
+                final View box = view.findViewById(R.id.shelf_cover_box);
+                box.setClipToOutline(true);
+                box.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override public void getOutline(View v, Outline outline) {
+                        outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(6));
+                    }
+                });
             }
             final ShelfBook s = shelfBooks.get(i);
             TextView name = view.findViewById(R.id.tv_shelf_name);
@@ -5373,9 +5450,22 @@ public class MainActivity extends Activity {
             TextView rename = view.findViewById(R.id.btn_shelf_rename);
             TextView newHint = view.findViewById(R.id.tv_shelf_new);
             View content = view.findViewById(R.id.shelf_content);
+            View coverBox = view.findViewById(R.id.shelf_cover_box);
+            ImageView cover = view.findViewById(R.id.iv_shelf_cover);
+            TextView coverLetter = view.findViewById(R.id.tv_cover_letter);
 
             content.setTranslationX(i == openShelfPos ? -dp(SHELF_ACTION_WIDTH_DP) : 0);
-            name.setText("《" + shelfDisplayName(s) + "》");
+            String display = shelfDisplayName(s);
+            name.setText("《" + display + "》");
+            coverLetter.setText(coverLetter(display));
+            coverBox.setBackgroundColor(coverColor(s.bookId));
+            cover.setImageDrawable(null);
+            cover.setVisibility(View.GONE);
+            CoverLoader.bind(MainActivity.this, s.bookId, s.coverUrl, cover);
+            if ((s.coverUrl == null || s.coverUrl.isEmpty())
+                    && !isLocalBook(s.bookId) && s.bookId.matches("\\d{6,}")) {
+                fetchFanqieCover(s.bookId);
+            }
             if (s.order > 0) {
                 String t = s.title == null ? "" : s.title.trim();
                 String prefix = "第" + s.order + "章";

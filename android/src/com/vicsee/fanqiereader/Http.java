@@ -79,6 +79,53 @@ public final class Http {
         return buf.toByteArray();
     }
 
+    /** 抓二进制（封面图等），同样跟随跳转、解 gzip。 */
+    public static byte[] getBytes(String url, Map<String, String> headers) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) sleep(350L * attempt);
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(25000);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", UA);
+                c.setRequestProperty("Accept", "image/*,*/*;q=0.8");
+                if (headers != null) {
+                    for (Map.Entry<String, String> e : headers.entrySet()) {
+                        if (e.getKey() == null || e.getKey().isEmpty()) continue;
+                        if (e.getValue() == null) continue;
+                        c.setRequestProperty(e.getKey(), e.getValue());
+                    }
+                }
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    last = new IOException("HTTP " + code);
+                    continue;
+                }
+                InputStream in = c.getInputStream();
+                try {
+                    String enc = c.getContentEncoding();
+                    if (enc != null && enc.toLowerCase().contains("gzip")) {
+                        in = new GZIPInputStream(in);
+                    }
+                    return readAll(in);
+                } finally {
+                    try {
+                        in.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (IOException e) {
+                last = e;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        throw last == null ? new IOException("抓取失败") : last;
+    }
+
     /** 优先用响应头里的 charset；没有就按 UTF-8 / GBK 试。 */
     private static Charset charsetOf(String contentType, byte[] raw) {
         if (contentType != null) {

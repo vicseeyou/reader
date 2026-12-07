@@ -211,6 +211,7 @@ public class Api {
         info.creationStatus = data.optString("creationStatus");
         info.lastChapter = data.optString("lastChapterTitle");
         info.category = data.optString("category");
+        info.coverUrl = data.optString("thumbUrl", data.optString("thumbUri", ""));
 
         // 主分类 / 主题标签（Dim=10）优先，玄幻、穿越这类大类放后面
         List<JSONObject> main = new ArrayList<>();

@@ -253,7 +253,8 @@ public class QimaoSource extends BookSource {
             if (author.isEmpty()) author = b.optString("author", "");
             Api.BookInfo info = hit(name, author, bookUrl);
             info.abstractText = HtmlDoc.stripTags(b.optString("intro", ""));
-            info.coverUrl = b.optString("image_link", "");
+            info.coverUrl = Http.absolute("https://api-bc.wtzw.com/",
+                    b.optString("image_link", ""));
             info.wordNumber = parseLong(b.optString("words_num"));
             String ptags = b.optString("ptags", "");
             info.tags.addAll(splitTags(ptags));

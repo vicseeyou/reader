@@ -8,7 +8,7 @@
     <LinearLayout
         android:id="@+id/shelf_actions"
         android:layout_width="216dp"
-        android:layout_height="108dp"
+        android:layout_height="96dp"
         android:layout_gravity="right|center_vertical"
         android:background="@color/paper"
         android:orientation="horizontal">
@@ -49,47 +49,81 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/paper"
-        android:orientation="vertical"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingLeft="16dp"
-        android:paddingTop="12dp"
+        android:paddingTop="10dp"
         android:paddingRight="16dp"
-        android:paddingBottom="12dp">
+        android:paddingBottom="10dp">
 
-        <TextView
-            android:id="@+id/tv_shelf_name"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/ink"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+        <FrameLayout
+            android:id="@+id/shelf_cover_box"
+            android:layout_width="54dp"
+            android:layout_height="72dp"
+            android:background="#FFEDE6DC">
 
-        <TextView
-            android:id="@+id/tv_shelf_progress"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/muted"
-            android:textSize="12sp" />
+            <TextView
+                android:id="@+id/tv_cover_letter"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="书"
+                android:textColor="#FF4A4038"
+                android:textSize="20sp"
+                android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/tv_shelf_local"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="@color/muted"
-            android:textSize="12sp" />
+            <ImageView
+                android:id="@+id/iv_shelf_cover"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+        </FrameLayout>
 
-        <TextView
-            android:id="@+id/tv_shelf_new"
-            android:layout_width="match_parent"
+        <LinearLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="@color/accent"
-            android:textSize="12sp"
-            android:visibility="gone" />
+            android:layout_marginLeft="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_shelf_name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/ink"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_shelf_progress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tv_shelf_local"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tv_shelf_new"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="@color/accent"
+                android:textSize="12sp"
+                android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>
