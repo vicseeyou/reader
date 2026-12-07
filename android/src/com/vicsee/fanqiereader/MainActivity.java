@@ -2440,6 +2440,13 @@ public class MainActivity extends Activity {
                     // 进度以磁盘上的实际缓存为准
                     int cached = cachedChapterCount(t.bookId);
                     if (cached > t.done) t.done = cached;
+                    // 总章数丢失时从目录里补回来
+                    if (t.total <= 0) {
+                        Api.Book b = loadDirectory(t.bookId);
+                        if (b != null && !b.chapters.isEmpty()) {
+                            t.total = b.chapters.size();
+                        }
+                    }
                     importTasks.add(t);
                 }
             }
@@ -4736,6 +4743,7 @@ public class MainActivity extends Activity {
                         saveDirectory(fresh);
                         final Api.Book nf = fresh;
                         final int before = target.chapters.size();
+                        dlTask.total = fresh.chapters.size();
                         ui.post(new Runnable() {
                             @Override public void run() {
                                 if (book == null || !book.bookId.equals(nf.bookId)) return;
@@ -4934,12 +4942,20 @@ public class MainActivity extends Activity {
                                       final int ok, final int fail) {
         downloadProgressText = "下载中 " + (ok + fail) + "/" + total
                 + " · 成功 " + ok + " 失败 " + fail;
+        // 同步到任务表，「信息」页能看到进度，App 被杀也能恢复
+        ImportTask t = findImportTask(bookId);
+        if (t != null) {
+            t.done = ok + fail;
+            t.total = total;
+            persistImportTasks();
+        }
         ui.post(new Runnable() {
             @Override public void run() {
                 if (dlText != null && book != null && book.bookId.equals(bookId)) {
                     dlText.setVisibility(View.VISIBLE);
                     dlText.setText(downloadProgressText);
                 }
+                if (page == PAGE_INFO) refreshInfoTasks();
             }
         });
     }
