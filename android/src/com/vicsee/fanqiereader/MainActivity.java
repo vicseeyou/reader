@@ -252,17 +252,38 @@ public class MainActivity extends Activity {
     private Button recommendRefreshBtn;
     private int recommendToken = 0;
     private String recommendStatusText = "正在挑选推荐…";
-    private String recommendCategory = "全部";
-    private String recommendChannel = "全部";
-    private static final String[] REC_CHANNELS = {"全部", "男频", "女频"};
-    private static final String[] REC_GROUPS = {
-            "全部", "都市", "玄幻", "言情", "悬疑", "年代", "科幻游戏", "历史", "其他"};
 
     // 多书源：推荐 / 找书当前选中的来源
     private LinearLayout recSourceBar;
     private String recommendSourceId = "fanqie";
     private int recommendPage = 1;
     private String recommendGenre = "";
+
+    // 番茄书库翻页：真实频道 / 分类 + 页码
+    private LinearLayout recPagerBar;
+    private Button recPrevBtn;
+    private Button recNextBtn;
+    private TextView recPageText;
+    private boolean recommendBusy = false;
+    private int recommendLibGender = -1;
+    private int recommendLibCategory = -1;
+    private int recommendLibTotal = 0;
+    private boolean recommendLibHasMore = false;
+    private static final int REC_LIB_PAGE_SIZE = 20;
+    private static final String[] REC_LIB_CHANNEL_NAMES = {"全部频道", "男频", "女频", "出版"};
+    private static final int[] REC_LIB_GENDERS = {-1, 1, 0, 2};
+    /** 番茄书库主分类（category_id 与名称一一对应）。 */
+    private static final int[] REC_LIB_CAT_IDS = {
+            747, 1141, 1140, 1139, 8, 1016, 1015, 1017, 1014, 751, 539, 504,
+            749, 275, 253, 273, 272, 267, 263, 262, 261, 257, 248, 246,
+            748, 27, 718, 745, 746, 750, 704, 258, 124, 79, 23, 24};
+    private static final String[] REC_LIB_CAT_NAMES = {
+            "女频悬疑", "西方奇幻", "东方仙侠", "古风世情", "科幻末世", "男频衍生",
+            "女频衍生", "民国言情", "都市高武", "悬疑灵异", "悬疑脑洞", "抗战谍战",
+            "青春甜宠", "双男主", "古言脑洞", "历史古代", "历史脑洞", "现言脑洞",
+            "都市种田", "都市脑洞", "都市日常", "玄幻脑洞", "玄幻言情", "宫斗宅斗",
+            "豪门总裁", "战神赘婿", "动漫衍生", "星光璀璨", "游戏体育", "职场婚恋",
+            "双女主", "传统玄幻", "都市修真", "年代", "种田", "快穿"};
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -3748,6 +3769,10 @@ public class MainActivity extends Activity {
         recommendStatus = findViewById(R.id.tv_rec_status);
         recommendProgress = findViewById(R.id.rec_progress);
         recommendRefreshBtn = findViewById(R.id.btn_rec_refresh);
+        recPagerBar = findViewById(R.id.rec_pager);
+        recPrevBtn = findViewById(R.id.btn_rec_prev);
+        recNextBtn = findViewById(R.id.btn_rec_next);
+        recPageText = findViewById(R.id.tv_rec_page);
 
         recommendAdapter = new RecommendAdapter();
         list.setAdapter(recommendAdapter);
@@ -3775,6 +3800,18 @@ public class MainActivity extends Activity {
         recommendRefreshBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { startRecommend(true); }
         });
+        recPrevBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (recommendBusy || recommendPage <= 1) return;
+                loadLibraryPage(recommendPage - 1);
+            }
+        });
+        recNextBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (recommendBusy || !recommendLibHasMore) return;
+                loadLibraryPage(recommendPage + 1);
+            }
+        });
 
         recommendStatus.setText(recommendStatusText);
         recommendProgress.setVisibility(View.GONE);
@@ -3794,9 +3831,11 @@ public class MainActivity extends Activity {
             recommendStatusText = "正在挑选推荐…";
             recommendResults.clear();
             recommendRows.clear();
-            recommendCategory = "全部";
-            recommendChannel = "全部";
             recommendPage = 1;
+            recommendLibGender = -1;
+            recommendLibCategory = -1;
+            recommendLibTotal = 0;
+            recommendLibHasMore = false;
             rebuildRecommendSources();
             if (recommendSource() == null) {
                 rebuildRecommendChannels();
@@ -3807,6 +3846,7 @@ public class MainActivity extends Activity {
                 recommendGenre = "";
                 rebuildExternalGenres();
                 applyExternalRecommendRows();
+                updateRecommendPager();
                 startRecommend();
             }
         } else {
@@ -3850,9 +3890,11 @@ public class MainActivity extends Activity {
                     if (s.id.equals(recommendSourceId)) return;
                     recommendSourceId = s.id;
                     recommendGenre = "";
-                    recommendCategory = "全部";
-                    recommendChannel = "全部";
                     recommendPage = 1;
+                    recommendLibGender = -1;
+                    recommendLibCategory = -1;
+                    recommendLibTotal = 0;
+                    recommendLibHasMore = false;
                     recommendToken++;
                     recommendResults.clear();
                     recommendRows.clear();
@@ -3862,10 +3904,12 @@ public class MainActivity extends Activity {
                         rebuildRecommendChannels();
                         rebuildRecommendCategories();
                         applyRecommendCategory();
+                        updateRecommendPager();
                         startRecommend();
                     } else {
                         rebuildExternalGenres();
                         applyExternalRecommendRows();
+                        updateRecommendPager();
                         startRecommend();
                     }
                 }
@@ -3969,126 +4013,139 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 官方书城推荐优先；签名不可用时用书库热门兜底。 */
+    /** 番茄推荐：进入书库，按频道 / 分类连续翻页。 */
     private void startRecommend() {
         startRecommend(false);
     }
 
-    /** grow=false 时优先用已缓存的推荐池，不联网；grow=true 时补充新内容。 */
     private void startRecommend(final boolean grow) {
         if (recommendSource() != null) {
             startExternalRecommend(grow);
             return;
         }
+        loadLibraryPage(grow ? recommendPage + 1 : 1);
+    }
+
+    /** 拉取番茄书库某一页（pageNo 从 1 开始）。 */
+    private void loadLibraryPage(final int pageNo) {
         final int token = ++recommendToken;
-
-        if (!grow && MobileApi.hasRecommendPool()) {
-            applyRecommendRows(token, MobileApi.recommendFromPool(), null);
-            return;
-        }
-
-        setRecommendBusy(true, "正在挑选推荐…");
+        final int gender = recommendLibGender;
+        final int category = recommendLibCategory;
+        setRecommendBusy(true, "正在翻书库第 " + pageNo + " 页…");
         findPool.execute(new Runnable() {
             @Override public void run() {
-                List<Api.BookInfo> rows = null;
+                Api.LibraryPage result = null;
                 String err = null;
-                if (MobileApi.isReady()) {
-                    try {
-                        rows = MobileApi.recommendBooks(decoder);
-                    } catch (Exception e) {
-                        err = e.getMessage();
-                    }
+                try {
+                    result = Api.libraryPage(gender, category, pageNo - 1,
+                            REC_LIB_PAGE_SIZE, decoder);
+                } catch (Exception e) {
+                    err = e.getMessage();
                 }
-                if (rows == null || rows.isEmpty()) {
-                    try {
-                        rows = Api.recommendBooks(prefs.getString("last_book", ""),
-                                Math.abs(token % 3), decoder);
-                    } catch (Exception e) {
-                        err = e.getMessage();
-                        rows = null;
+                final Api.LibraryPage pageResult = result;
+                final String fail = err;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != recommendToken || page != PAGE_RECOMMEND) return;
+                        if (pageResult == null) {
+                            if (pageNo == 1 && gender == -1 && category == -1) {
+                                fallbackHomeRecommend(token, fail);
+                                return;
+                            }
+                            setRecommendBusy(false, "第 " + pageNo + " 页加载失败"
+                                    + (fail == null ? "" : "：" + fail));
+                            return;
+                        }
+                        applyLibraryRows(token, pageResult, pageNo);
                     }
-                }
-                applyRecommendRows(token, rows, err);
+                });
             }
         });
     }
 
-    private void applyRecommendRows(final int token, final List<Api.BookInfo> rows,
-                                    final String failReason) {
-        final List<Api.BookInfo> result =
-                rows == null ? new ArrayList<Api.BookInfo>() : rows;
-        ui.post(new Runnable() {
+    private void applyLibraryRows(final int token, final Api.LibraryPage result,
+                                  final int pageNo) {
+        if (token != recommendToken || page != PAGE_RECOMMEND) return;
+        Set<String> shelf = new HashSet<>();
+        for (ShelfBook s : loadShelf()) shelf.add(s.bookId);
+        recommendResults.clear();
+        for (Api.BookInfo b : result.books) {
+            if (!shelf.contains(b.bookId)) recommendResults.add(b);
+        }
+        recommendPage = pageNo;
+        recommendLibTotal = result.total;
+        recommendLibHasMore = result.hasMore
+                || (result.total > 0 && pageNo * REC_LIB_PAGE_SIZE < result.total);
+        applyRecommendCategory();
+        if (recommendResults.isEmpty()) {
+            setRecommendBusy(false, recommendLibHasMore
+                    ? "这一页都是书架里的书，点「下一页」继续"
+                    : "这页没有更多书了，换个分类试试");
+        } else {
+            updateRecommendStatus();
+        }
+    }
+
+    /** 书库接口不可用时，退回原来的热门推荐，至少保证有书可看。 */
+    private void fallbackHomeRecommend(final int token, final String reason) {
+        findPool.execute(new Runnable() {
             @Override public void run() {
-                if (token != recommendToken || page != PAGE_RECOMMEND) return;
-                Set<String> shelf = new HashSet<>();
-                for (ShelfBook s : loadShelf()) shelf.add(s.bookId);
-                recommendResults.clear();
-                for (Api.BookInfo b : result) {
-                    if (!shelf.contains(b.bookId)) recommendResults.add(b);
+                List<Api.BookInfo> rows = null;
+                try {
+                    rows = Api.recommendBooks(prefs.getString("last_book", ""), 0, decoder);
+                } catch (Exception ignored) {
                 }
-                rebuildRecommendChannels();
-                rebuildRecommendCategories();
-                applyRecommendCategory();
-                if (recommendResults.isEmpty()) {
-                    setRecommendBusy(false, failReason == null
-                            ? "暂时没有推荐，点「换一批」再试"
-                            : "推荐加载失败：" + failReason);
-                } else {
-                    updateRecommendStatus();
-                }
+                final List<Api.BookInfo> result =
+                        rows == null ? new ArrayList<Api.BookInfo>() : rows;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != recommendToken || page != PAGE_RECOMMEND) return;
+                        Set<String> shelf = new HashSet<>();
+                        for (ShelfBook s : loadShelf()) shelf.add(s.bookId);
+                        recommendResults.clear();
+                        for (Api.BookInfo b : result) {
+                            if (!shelf.contains(b.bookId)) recommendResults.add(b);
+                        }
+                        recommendPage = 1;
+                        recommendLibTotal = recommendResults.size();
+                        recommendLibHasMore = false;
+                        applyRecommendCategory();
+                        if (recommendResults.isEmpty()) {
+                            setRecommendBusy(false, "书库加载失败"
+                                    + (reason == null ? "" : "：" + reason));
+                        } else {
+                            updateRecommendStatus();
+                        }
+                    }
+                });
             }
         });
     }
 
     private void setRecommendBusy(boolean busy, String msg) {
+        recommendBusy = busy;
         recommendStatusText = msg;
         if (recommendStatus != null) recommendStatus.setText(msg);
         if (recommendProgress != null) {
             recommendProgress.setVisibility(busy ? View.VISIBLE : View.GONE);
         }
         if (recommendRefreshBtn != null) recommendRefreshBtn.setEnabled(!busy);
+        updateRecommendPager();
     }
 
-    /** 男频 / 女频：分类关键词优先，其次看官方 gender 字段（1=男 0=女）。 */
-    private static String recommendChannelOf(Api.BookInfo b) {
-        String c = (b.category == null ? "" : b.category.trim()) + " " + joinText(b.tags, 8);
-        if (containsAny(c, "都市日常", "都市高武", "都市修真", "都市脑洞", "都市种田",
-                "战神赘婿", "传统玄幻", "玄幻脑洞", "东方仙侠", "武侠", "仙侠",
-                "军事", "体育", "游戏", "科幻", "末世", "无限", "诸天")) {
-            return "男频";
+    private void updateRecommendPager() {
+        boolean fanqie = recommendSource() == null;
+        if (recPagerBar != null) {
+            recPagerBar.setVisibility(fanqie ? View.VISIBLE : View.GONE);
         }
-        if (containsAny(c, "言情", "宫斗", "宅斗", "婚恋", "现言", "古言", "青春",
-                "豪门", "星光", "王妃", "公主", "宠妃", "甜宠", "娇妻", "女强",
-                "情感", "爱情", "婚姻", "婆媳", "萌宝", "团宠", "马甲", "千金",
-                "太太", "夫人", "前妻", "女配", "种田", "年代")) {
-            return "女频";
+        if (recommendRefreshBtn != null) {
+            recommendRefreshBtn.setVisibility(fanqie ? View.GONE : View.VISIBLE);
         }
-        String g = b.gender == null ? "" : b.gender.trim();
-        if ("1".equals(g)) return "男频";
-        if ("0".equals(g)) return "女频";
-        return "男频";
-    }
-
-    /** 把书籍归到粗分类，避免页面上出现几十个小分类。优先用更具体的标签。 */
-    private static String recommendGroup(Api.BookInfo b) {
-        String c = joinText(b.tags, 8).trim();
-        if (c.isEmpty()) c = b.category == null ? "" : b.category.trim();
-        if (containsAny(c, "都市", "职场", "赘婿", "战神", "神豪", "官场")) return "都市";
-        if (containsAny(c, "玄幻", "仙侠", "修真", "奇幻", "洪荒", "神话")) return "玄幻";
-        if (containsAny(c, "言情", "宫斗", "宅斗", "婚恋", "星光", "青春", "现言", "古言",
-                "情感", "豪门", "王妃", "公主", "宠妃")) return "言情";
-        if (containsAny(c, "悬疑", "灵异", "恐怖", "惊悚", "怪谈")) return "悬疑";
-        if (containsAny(c, "年代", "种田", "民国", "知青", "八零", "七零", "六零")) return "年代";
-        if (containsAny(c, "科幻", "末世", "游戏", "体育", "星际", "无限")) return "科幻游戏";
-        if (containsAny(c, "历史", "古代", "军事", "三国", "朝堂")) return "历史";
-        return "其他";
-    }
-
-    private static boolean containsAny(String text, String... keys) {
-        for (String k : keys) {
-            if (text.contains(k)) return true;
+        if (recPageText != null) {
+            recPageText.setText("第 " + Math.max(1, recommendPage) + " 页");
         }
-        return false;
+        if (recPrevBtn != null) recPrevBtn.setEnabled(!recommendBusy && recommendPage > 1);
+        if (recNextBtn != null) recNextBtn.setEnabled(!recommendBusy && recommendLibHasMore);
     }
 
     private int dp(int value) {
@@ -4110,146 +4167,107 @@ public class MainActivity extends Activity {
         return chip;
     }
 
-    /** 男频 / 女频一级分类 chips。 */
+    /** 番茄书库频道 chips（真实 gender 过滤）。 */
     private void rebuildRecommendChannels() {
         if (recChannelBar == null) return;
+        recChannelBar.setVisibility(View.VISIBLE);
         recChannelBar.removeAllViews();
-
-        final Map<String, Integer> counts = new HashMap<>();
-        for (String ch : REC_CHANNELS) counts.put(ch, 0);
-        for (Api.BookInfo b : recommendResults) {
-            String ch = recommendChannelOf(b);
-            Integer n = counts.get(ch);
-            counts.put(ch, n == null ? 1 : n + 1);
-        }
-        counts.put("全部", recommendResults.size());
-
-        for (final String ch : REC_CHANNELS) {
-            int n = counts.get(ch) == null ? 0 : counts.get(ch);
-            if (!"全部".equals(ch) && n == 0) continue;
-            String text = "全部".equals(ch) ? "全部频道 " + n : ch + " " + n;
-            TextView chip = makeRecChip(text, ch.equals(recommendChannel), 32);
+        for (int i = 0; i < REC_LIB_CHANNEL_NAMES.length; i++) {
+            final int gender = REC_LIB_GENDERS[i];
+            TextView chip = makeRecChip(REC_LIB_CHANNEL_NAMES[i],
+                    gender == recommendLibGender, 32);
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    recommendChannel = ch;
-                    recommendCategory = "全部";
+                    if (gender == recommendLibGender) return;
+                    recommendLibGender = gender;
+                    recommendLibCategory = -1;
+                    recommendPage = 1;
                     rebuildRecommendChannels();
                     rebuildRecommendCategories();
-                    applyRecommendCategory();
-                    updateRecommendStatus();
+                    loadLibraryPage(1);
                 }
             });
             recChannelBar.addView(chip);
         }
     }
 
-    /** 在当前频道内重建分类 chips（带每类数量）。 */
+    /** 番茄书库真实主分类 chips（服务端过滤，可连续翻页）。 */
     private void rebuildRecommendCategories() {
         if (recCategoryBar == null) return;
+        recCategoryBar.setVisibility(View.VISIBLE);
         recCategoryBar.removeAllViews();
-
-        final Map<String, Integer> counts = new HashMap<>();
-        for (String g : REC_GROUPS) counts.put(g, 0);
-        int channelTotal = 0;
-        for (Api.BookInfo b : recommendResults) {
-            if (!"全部".equals(recommendChannel)
-                    && !recommendChannel.equals(recommendChannelOf(b))) continue;
-            String g = recommendGroup(b);
-            Integer n = counts.get(g);
-            counts.put(g, n == null ? 1 : n + 1);
-            channelTotal++;
-        }
-        if (!"全部".equals(recommendCategory)
-                && (counts.get(recommendCategory) == null || counts.get(recommendCategory) == 0)) {
-            recommendCategory = "全部";
-        }
-
-        for (final String g : REC_GROUPS) {
-            int n = counts.get(g) == null ? 0 : counts.get(g);
-            if (!"全部".equals(g) && n == 0) continue;
-
-            String text = "全部".equals(g) ? "全部 " + channelTotal : g + " " + n;
-            TextView chip = makeRecChip(text, g.equals(recommendCategory), 34);
+        TextView all = makeRecChip("全部分类", recommendLibCategory == -1, 34);
+        all.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (recommendLibCategory == -1) return;
+                recommendLibCategory = -1;
+                recommendPage = 1;
+                rebuildRecommendCategories();
+                loadLibraryPage(1);
+            }
+        });
+        recCategoryBar.addView(all);
+        for (int i = 0; i < REC_LIB_CAT_IDS.length; i++) {
+            final int id = REC_LIB_CAT_IDS[i];
+            TextView chip = makeRecChip(REC_LIB_CAT_NAMES[i],
+                    id == recommendLibCategory, 34);
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    recommendCategory = g;
+                    if (id == recommendLibCategory) return;
+                    recommendLibCategory = id;
+                    recommendPage = 1;
                     rebuildRecommendCategories();
-                    applyRecommendCategory();
-                    updateRecommendStatus();
+                    loadLibraryPage(1);
                 }
             });
             recCategoryBar.addView(chip);
         }
     }
 
-    /**
-     * 生成带标题的推荐列表。
-     * 频道选「全部」时先按男频/女频分段，选定频道后再按其它分类分段。
-     */
+    private String recommendLibraryLabel() {
+        String ch = "全部频道";
+        for (int i = 0; i < REC_LIB_GENDERS.length; i++) {
+            if (REC_LIB_GENDERS[i] == recommendLibGender) ch = REC_LIB_CHANNEL_NAMES[i];
+        }
+        String cat = "全部分类";
+        for (int i = 0; i < REC_LIB_CAT_IDS.length; i++) {
+            if (REC_LIB_CAT_IDS[i] == recommendLibCategory) cat = REC_LIB_CAT_NAMES[i];
+        }
+        return ch + " / " + cat;
+    }
+
+    /** 番茄书库当前页直接按顺序展示，标题里带页码。 */
     private void applyRecommendCategory() {
         recommendRows.clear();
-        if ("全部".equals(recommendChannel)) {
-            for (String ch : new String[]{"男频", "女频"}) {
-                List<Api.BookInfo> books = new ArrayList<>();
-                for (Api.BookInfo b : recommendResults) {
-                    if (!ch.equals(recommendChannelOf(b))) continue;
-                    if (!"全部".equals(recommendCategory)
-                            && !recommendCategory.equals(recommendGroup(b))) continue;
-                    books.add(b);
-                }
-                if (books.isEmpty()) continue;
-                recommendRows.add(ch + " · " + books.size() + " 本");
-                recommendRows.addAll(books);
-            }
-        } else {
-            for (String g : REC_GROUPS) {
-                if ("全部".equals(g)) continue;
-                if (!"全部".equals(recommendCategory) && !g.equals(recommendCategory)) continue;
-                List<Api.BookInfo> books = new ArrayList<>();
-                for (Api.BookInfo b : recommendResults) {
-                    if (!recommendChannel.equals(recommendChannelOf(b))) continue;
-                    if (g.equals(recommendGroup(b))) books.add(b);
-                }
-                if (books.isEmpty()) continue;
-                recommendRows.add(g + " · " + books.size() + " 本");
-                recommendRows.addAll(books);
-            }
+        if (!recommendResults.isEmpty()) {
+            recommendRows.add(recommendLibraryLabel() + " · 第 " + recommendPage
+                    + " 页 · " + recommendResults.size() + " 本");
+            recommendRows.addAll(recommendResults);
         }
         if (recommendAdapter != null) recommendAdapter.notifyDataSetChanged();
     }
 
-    private int recommendVisibleCount() {
-        int n = 0;
-        for (Api.BookInfo b : recommendResults) {
-            if (!"全部".equals(recommendChannel)
-                    && !recommendChannel.equals(recommendChannelOf(b))) continue;
-            if (!"全部".equals(recommendCategory)
-                    && !recommendCategory.equals(recommendGroup(b))) continue;
-            n++;
-        }
-        return n;
-    }
-
     private void updateRecommendStatus() {
-        if (recommendResults.isEmpty()) return;
         BookSource src = recommendSource();
         if (src != null) {
+            if (recommendResults.isEmpty()) return;
             StringBuilder sb = new StringBuilder(src.name);
             if (!recommendGenre.isEmpty()) sb.append(" · ").append(recommendGenre);
             sb.append(" · ").append(recommendResults.size()).append(" 本 · 换一批看更多");
             setRecommendBusy(false, sb.toString());
             return;
         }
-        int n = recommendVisibleCount();
-        int pool = MobileApi.recommendPoolSize();
-        StringBuilder sb = new StringBuilder();
-        if (!"全部".equals(recommendChannel)) sb.append(recommendChannel).append(" · ");
-        if (!"全部".equals(recommendCategory)) sb.append(recommendCategory).append(" · ");
-        sb.append("本次 ").append(n).append(" 本");
-        if (pool > recommendResults.size()) {
-            sb.append(" · 备选 ").append(pool).append(" 本");
+        if (recommendResults.isEmpty()) {
+            setRecommendBusy(false, recommendStatusText);
+            return;
         }
-        sb.append(" · 换一批看更多");
+        StringBuilder sb = new StringBuilder(recommendLibraryLabel());
+        sb.append(" · 第 ").append(recommendPage).append(" 页 · 本页 ")
+                .append(recommendResults.size()).append(" 本");
+        if (recommendLibTotal > 0) {
+            sb.append(" · 书库约 ").append(formatCount(recommendLibTotal, "本"));
+        }
+        sb.append(recommendLibHasMore ? " · 可继续翻页" : " · 已到最后一页");
         setRecommendBusy(false, sb.toString());
     }
 

@@ -193,6 +193,8 @@ public class Api {
 
     private static final String INFO_URL = "https://fanqienovel.com/api/book/info?bookId=";
     private static final String LIB_URL = "https://fanqienovel.com/api/library/book_list";
+    private static final String LIB_PAGE_URL =
+            "https://fanqienovel.com/api/author/library/book_list/v0/";
 
     /** 取书籍详情：书名、作者、分类标签、字数、阅读量。 */
     public static BookInfo bookInfo(String bookId) throws Exception {
@@ -546,6 +548,52 @@ public class Api {
         if (matched.size() >= 5) infos = matched;
         if (infos.size() > 20) infos = new ArrayList<>(infos.subList(0, 20));
         return infos;
+    }
+
+    // ------------------------------------------------------------ 书库分类翻页
+
+    /** 书库分类列表的一页（真实分类过滤，可连续翻页）。 */
+    public static class LibraryPage {
+        public final List<BookInfo> books = new ArrayList<>();
+        public int total;
+        public boolean hasMore;
+    }
+
+    /**
+     * 按频道 / 分类翻书库。
+     * gender：-1 全部、1 男频、0 女频、2 出版；categoryId：-1 全部分类。
+     * page 从 0 开始。
+     */
+    public static LibraryPage libraryPage(int gender, int categoryId, int page,
+                                          int pageCount, PuaDecoder decoder) throws Exception {
+        String url = LIB_PAGE_URL + "?page_count=" + pageCount
+                + "&page_index=" + page
+                + "&gender=" + gender
+                + "&category_id=" + categoryId
+                + "&creation_status=-1&word_count=-1&book_type=-1&sort=0";
+        JSONObject root = new JSONObject(get(url, 15000, 25000));
+        if (root.optInt("code", -1) != 0) {
+            throw new IOException("书库接口 code=" + root.optInt("code"));
+        }
+        LibraryPage out = new LibraryPage();
+        JSONObject data = root.optJSONObject("data");
+        if (data == null) return out;
+        out.total = data.optInt("total_count", 0);
+        out.hasMore = data.optBoolean("has_more", false);
+
+        // 书库列表的文字字段做了字体混淆，只取书号，再逐本拉取明文详情。
+        JSONArray list = data.optJSONArray("book_list");
+        if (list == null) return out;
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject b = list.optJSONObject(i);
+            if (b == null) continue;
+            String id = b.optString("book_id");
+            if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
+        }
+        out.books.addAll(fetchInfos(ids, decoder));
+        for (BookInfo b : out.books) b.sourceId = "fanqie";
+        return out;
     }
 
     /**
