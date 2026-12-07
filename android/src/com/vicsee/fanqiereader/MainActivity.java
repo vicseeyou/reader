@@ -4693,6 +4693,34 @@ public class MainActivity extends Activity {
                 showReaderBgPicker(root, box, title, meta, nightBtn, scroll);
             }
         });
+        final TextView prevChBtn = findViewById(R.id.btn_prev_chapter);
+        final TextView nextChBtn = findViewById(R.id.btn_next_chapter);
+        boolean hasPrev = index > 0;
+        boolean hasNext = index + 1 < book.chapters.size();
+        prevChBtn.setEnabled(hasPrev);
+        prevChBtn.setAlpha(hasPrev ? 1f : 0.3f);
+        nextChBtn.setEnabled(hasNext);
+        nextChBtn.setAlpha(hasNext ? 1f : 0.3f);
+        prevChBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (currentIndex > 0) showReader(currentIndex - 1);
+            }
+        });
+        nextChBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (book != null && currentIndex + 1 < book.chapters.size()) {
+                    showReader(currentIndex + 1);
+                }
+            }
+        });
+        findViewById(R.id.btn_reader_home).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                saveReaderPosition();
+                readerControlsShown = false;
+                readerCameFromList = false;
+                showHome();
+            }
+        });
 
         // 先放当前章，之后向下滑自动接下一章，向上滑自动接上一章
         final ReaderBlock first = newReaderBlock(index, "正在获取正文…");
@@ -4904,7 +4932,8 @@ public class MainActivity extends Activity {
         if (back != null) back.setTextColor(fg);
         TextView prog = root.findViewById(R.id.tv_progress);
         if (prog != null) prog.setTextColor(muted);
-        for (int id : new int[]{R.id.btn_small, R.id.btn_big}) {
+        for (int id : new int[]{R.id.btn_small, R.id.btn_big,
+                R.id.btn_prev_chapter, R.id.btn_next_chapter, R.id.btn_reader_home}) {
             TextView v = root.findViewById(id);
             v.setTextColor(fg);
         }
