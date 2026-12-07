@@ -28,6 +28,7 @@
 ├── 手机本地签名说明.md         # Android 本地签名说明
 ├── requirements.txt          # Linux 桌面版 Python 依赖
 ├── assets/                   # 字体、PUA 映射等资源
+├── doc/                      # 书源原始配置参考（七猫 / 速读谷 JSON）
 ├── android/                  # Android 工程
 │   ├── src/                  # Java 源码
 │   ├── res/                  # 布局、颜色、图标
@@ -106,6 +107,10 @@ Android 版的签名在手机本地完成，依赖：
 - `android/prebuilt/arm64-v8a/libmetasec_ml.so`
 - `android/assets/ms_16777218.bin`
 - `android/assets/pua_map.json`
+
+内置书源配置在 `android/assets/sources/`（`qimao.json`、`sudugu.json`），
+App 内「设置 → 书源管理」还可以继续导入其它 Legado / 七猫书源 JSON。
+`doc/` 下保留原始书源配置，作为精简内置配置的参考。
 
 ## 数据说明
 

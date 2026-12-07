@@ -53,6 +53,8 @@ public final class WebImport {
         public String intro = "";
         public String category = "";
         public String fanqieBookId = "";
+        /** 多书源导入：来源 id（空 = 通用网页抓取）。 */
+        public String sourceId = "";
         /** 由 resolve() 填好：章节地址所在目录，用于判断目录里的链接是否属于本书。 */
         String chapterUrl = "";
         boolean findMode;
@@ -229,6 +231,7 @@ public final class WebImport {
             Matcher h1 = Pattern.compile("(?is)<h1[^>]*>(.*?)</h1>").matcher(html);
             if (h1.find()) s.title = HtmlText.toText(h1.group(1));
         }
+        s.title = cleanTitle(s.title);
 
         String listUrl = "";
         Matcher link = LINK_TAG.matcher(html);
@@ -536,6 +539,7 @@ public final class WebImport {
                 s.title = t.group(1).split("[_（(]")[0].trim();
             }
         }
+        s.title = cleanTitle(s.title);
 
         // 目录可能只列了一部分（「最新十条」/ 分页 / 更多章节列表），先把分页都抓下来合并
         for (String p : nextDirPages(html, bookUrl)) {
@@ -749,6 +753,13 @@ public final class WebImport {
     }
 
     /** 链接标题是否像章节（允许「请记住本站…」这类首尾广告文字）。 */
+    /** 去掉网页标题里混进来的「399.5万字」前缀。 */
+    private static String cleanTitle(String title) {
+        if (title == null) return "";
+        String t = title.replaceAll("^[0-9.]+\\s*万字", "").trim();
+        return t.isEmpty() ? title.trim() : t;
+    }
+
     private static boolean isChapterish(String title, boolean hasHint) {
         if (title == null) return false;
         String t = HtmlText.toText(title).trim();

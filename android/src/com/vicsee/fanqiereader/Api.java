@@ -72,6 +72,12 @@ public class Api {
         public String gender = "";   // 1=男频 0=女频 2=出版（官方字段）
         public String reason = "";   // 推荐来源，如「猜你喜欢」，仅推荐页使用
         public int overlap;   // 与源书的标签重合数，仅用于排序
+        /** 多书源：来源 id（空 / fanqie 表示番茄） */
+        public String sourceId = "";
+        /** 多书源：来源内的书籍地址（番茄为空） */
+        public String bookUrl = "";
+        /** 封面地址，目前只在书源里用到 */
+        public String coverUrl = "";
     }
 
     private static HttpURLConnection open(String url) throws IOException {

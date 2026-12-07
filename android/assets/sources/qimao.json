@@ -1,0 +1,205 @@
+{
+ "bookSourceName": "七猫",
+ "type": "qimao",
+ "signKey": "d3dGiJc651gSQ8w1",
+ "aesKey": "242ccb8230d709e1",
+ "baseUrl": "https://api-bc.wtzw.com",
+ "tocBaseUrl": "https://api-ks.wtzw.com",
+ "imei": "2937357107",
+ "headers": {
+  "app-version": "77800",
+  "platform": "android",
+  "reg": "0",
+  "AUTHORIZATION": "",
+  "application-id": "com.****.reader",
+  "net-env": "1",
+  "channel": "unknown",
+  "qm-params": ""
+ },
+ "genres": [
+  {
+   "title": "都市人生",
+   "kind": "category",
+   "categoryId": "203",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "异术超能",
+   "kind": "category",
+   "categoryId": "219",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "玄幻奇幻",
+   "kind": "category",
+   "categoryId": "202",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "武侠仙侠",
+   "kind": "category",
+   "categoryId": "205",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "奇闻异事",
+   "kind": "category",
+   "categoryId": "204",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "历史",
+   "kind": "category",
+   "categoryId": "56",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "游戏",
+   "kind": "category",
+   "categoryId": "75",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "科幻",
+   "kind": "category",
+   "categoryId": "64",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "二次元",
+   "kind": "category",
+   "categoryId": "207",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "体育",
+   "kind": "category",
+   "categoryId": "206",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "现代言情",
+   "kind": "category",
+   "categoryId": "260",
+   "gender": "2",
+   "needCategory": "0",
+   "needFilters": "1"
+  },
+  {
+   "title": "总裁豪门",
+   "kind": "category",
+   "categoryId": "8",
+   "gender": "2",
+   "needCategory": "0",
+   "needFilters": "1"
+  },
+  {
+   "title": "古代言情",
+   "kind": "category",
+   "categoryId": "259",
+   "gender": "2",
+   "needCategory": "0",
+   "needFilters": "1"
+  },
+  {
+   "title": "种田经商",
+   "kind": "category",
+   "categoryId": "16",
+   "gender": "2",
+   "needCategory": "0",
+   "needFilters": "1"
+  },
+  {
+   "title": "宫闱宅斗",
+   "kind": "category",
+   "categoryId": "209",
+   "gender": "2",
+   "needCategory": "0",
+   "needFilters": "1"
+  },
+  {
+   "title": "幻想言情",
+   "kind": "category",
+   "categoryId": "4",
+   "gender": "2",
+   "needCategory": "1",
+   "needFilters": "1"
+  },
+  {
+   "title": "穿越",
+   "kind": "tag",
+   "tagId": "373",
+   "gender": "2",
+   "needFilters": "1"
+  },
+  {
+   "title": "重生",
+   "kind": "tag",
+   "tagId": "779",
+   "gender": "2",
+   "needFilters": "1"
+  },
+  {
+   "title": "甜宠",
+   "kind": "tag",
+   "tagId": "21",
+   "gender": "2",
+   "needFilters": "1"
+  },
+  {
+   "title": "无限流",
+   "kind": "tag",
+   "tagId": "557",
+   "gender": "2",
+   "needFilters": "1"
+  },
+  {
+   "title": "战神",
+   "kind": "tag",
+   "tagId": "527",
+   "gender": "2",
+   "needFilters": "1"
+  },
+  {
+   "title": "系统",
+   "kind": "tag",
+   "tagId": "782",
+   "gender": "2",
+   "needFilters": "1"
+  },
+  {
+   "title": "女强",
+   "kind": "tag",
+   "tagId": "620",
+   "gender": "2",
+   "needFilters": "1"
+  },
+  {
+   "title": "悬疑",
+   "kind": "tag",
+   "tagId": "27",
+   "gender": "2",
+   "needFilters": "1"
+  }
+ ]
+}

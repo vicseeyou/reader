@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
     private static final int PAGE_SETTINGS = 5;
     private static final int PAGE_PRIVACY = 6;
     private static final int PAGE_INFO = 7;
+    private static final int PAGE_SOURCES = 8;
 
     private static final int PRIVACY_HASH_ROUNDS = 12000;
 
@@ -104,6 +105,9 @@ public class MainActivity extends Activity {
     // 网页导入：每本书的章节源地址，按需解析一次就留在内存里
     private final Map<String, List<String>> webUrlCache =
             Collections.synchronizedMap(new HashMap<String, List<String>>());
+    // 网页导入：这本书来自哪个书源（空 = 通用网页抓取）
+    private final Map<String, String> webSourceIdCache =
+            Collections.synchronizedMap(new HashMap<String, String>());
 
     // ---------------- 导入任务表（static：Activity 重建时线程和进度不丢）
     /** 一条导入任务。导入中的书立刻进书架，抓取只是把剩余章节补齐。 */
@@ -225,6 +229,10 @@ public class MainActivity extends Activity {
     private int findScrollPos;
     private int findScrollTop;
     private ListView findList;
+    private LinearLayout findSourceBar;
+    private Button findSimilarBtn;
+    private String findSourceId = "fanqie";
+    private int findSourcePage = 1;
     private String lockedHintBook = "";
     private boolean addShelfOnOpen = false;
 
@@ -245,6 +253,12 @@ public class MainActivity extends Activity {
     private static final String[] REC_GROUPS = {
             "全部", "都市", "玄幻", "言情", "悬疑", "年代", "科幻游戏", "历史", "其他"};
 
+    // 多书源：推荐 / 找书当前选中的来源
+    private LinearLayout recSourceBar;
+    private String recommendSourceId = "fanqie";
+    private int recommendPage = 1;
+    private String recommendGenre = "";
+
     @Override
     protected void attachBaseContext(Context newBase) {
         boolean dark = newBase.getSharedPreferences("reader", MODE_PRIVATE)
@@ -261,6 +275,7 @@ public class MainActivity extends Activity {
         setTheme(R.style.AppTheme);
         prefs = getSharedPreferences("reader", MODE_PRIVATE);
         MobileApi.init(this);
+        SourceManager.init(this);
         restoreImportTasks();
         fontSize = prefs.getFloat("font_size", 18f);
         descChapters = prefs.getBoolean("chapter_desc", false);
@@ -657,6 +672,22 @@ public class MainActivity extends Activity {
             toast("同时最多导入 " + MAX_PARALLEL_IMPORT + " 本，等有任务结束再试");
             return;
         }
+        WebImport.Source meta = loadWebSource(task.bookId);
+        if (meta != null && meta.sourceId != null && !meta.sourceId.isEmpty()) {
+            BookSource src = SourceManager.get(meta.sourceId);
+            if (src == null) {
+                toast("原书源已删除，不能重新导入");
+                return;
+            }
+            Api.BookInfo hit = new Api.BookInfo();
+            hit.bookName = task.title;
+            hit.author = meta.author;
+            hit.sourceId = src.id;
+            hit.bookUrl = meta.url;
+            hit.bookId = "src:" + src.id + ":" + meta.url;
+            startSourceImport(src, hit);
+            return;
+        }
         startLinkImport(task.url);
     }
 
@@ -717,7 +748,7 @@ public class MainActivity extends Activity {
                             if (attempt > 0) sleepQuietly(600);
                             if (url == null || url.isEmpty()) break;
                             try {
-                                String text = WebImport.fetchChapterText(url);
+                                String text = fetchImportText(task.bookId, url);
                                 if (text != null && !text.isEmpty()) {
                                     c = new Api.Content();
                                     c.title = ch.title;
@@ -1446,6 +1477,8 @@ public class MainActivity extends Activity {
                 imp.setText("暂无导入任务");
             }
         }
+        TextView src = findViewById(R.id.tv_sources_status);
+        if (src != null) src.setText(SourceManager.statusText());
     }
 
     private void applyStatusBar() {
@@ -1491,6 +1524,9 @@ public class MainActivity extends Activity {
         findViewById(R.id.row_import_tasks).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showInfo(); }
         });
+        findViewById(R.id.row_sources).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSources(); }
+        });
 
         Switch dark = findViewById(R.id.sw_dark);
         dark.setChecked(prefs.getBoolean("dark_mode", false));
@@ -1505,6 +1541,168 @@ public class MainActivity extends Activity {
             }
         });
         updateSettingsStatus();
+    }
+
+    // ---------------------------------------------------------------- 书源管理
+
+    private void showSources() {
+        page = PAGE_SOURCES;
+        returnToPrivacy = false;
+        setContentView(R.layout.activity_sources);
+        applyStatusBar();
+        findViewById(R.id.btn_back).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSettings(); }
+        });
+        findViewById(R.id.btn_source_add).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSourceAddDialog(); }
+        });
+        TextView summary = findViewById(R.id.tv_sources_summary);
+        if (summary != null) summary.setText(SourceManager.statusText());
+        renderSourceRows();
+    }
+
+    private void renderSourceRows() {
+        LinearLayout box = findViewById(R.id.source_list);
+        if (box == null) return;
+        box.removeAllViews();
+        TextView summary = findViewById(R.id.tv_sources_summary);
+        if (summary != null) summary.setText(SourceManager.statusText());
+        for (final BookSource s : SourceManager.all()) {
+            View row = getLayoutInflater().inflate(R.layout.item_source, box, false);
+            TextView name = row.findViewById(R.id.tv_source_name);
+            TextView tag = row.findViewById(R.id.tv_source_tag);
+            TextView desc = row.findViewById(R.id.tv_source_desc);
+            Switch sw = row.findViewById(R.id.sw_source);
+            TextView del = row.findViewById(R.id.btn_source_delete);
+
+            name.setText(s.name);
+            tag.setText(s.builtin ? "内置" : "自定义");
+            String typeLabel;
+            if ("fanqie".equals(s.type)) typeLabel = "官方书城";
+            else if ("qimao".equals(s.type)) typeLabel = "原生接口";
+            else typeLabel = "CSS 规则";
+            String searchHint = "legado".equals(s.type) ? "支持搜索 / 分类 / 目录 / 正文"
+                    : "qimao".equals(s.type) ? "支持搜索 / 分类 / 目录 / 正文"
+                    : "搜索与推荐由 App 内置";
+            desc.setText(typeLabel + " · " + searchHint + (s.enabled ? "" : " · 已关闭"));
+
+            sw.setOnCheckedChangeListener(null);
+            sw.setChecked(s.enabled);
+            sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    SourceManager.setEnabled(s.id, isChecked);
+                    if (!isChecked && recommendSourceId.equals(s.id)) {
+                        recommendSourceId = "";
+                    }
+                    if (!isChecked && findSourceId.equals(s.id)) {
+                        findSourceId = "fanqie";
+                    }
+                    renderSourceRows();
+                }
+            });
+            del.setVisibility(s.builtin ? View.GONE : View.VISIBLE);
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { confirmRemoveSource(s); }
+            });
+            box.addView(row);
+        }
+    }
+
+    private void confirmRemoveSource(final BookSource s) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除书源「" + s.name + "」")
+                .setMessage("删除后不再出现在推荐和找书里。已经导入到书架的书和正文不受影响。")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (SourceManager.remove(s.id)) {
+                            toast("已删除书源「" + s.name + "」");
+                            renderSourceRows();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showSourceAddDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("添加书源")
+                .setItems(new String[]{"从文件导入 JSON", "粘贴 JSON 内容"},
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int which) {
+                                if (which == 0) pickSourceFile();
+                                else showPasteSourceDialog();
+                            }
+                        })
+                .show();
+    }
+
+    private void pickSourceFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/json", "text/plain", "application/octet-stream"});
+        startActivityForResult(intent, REQ_SOURCE);
+    }
+
+    private void showPasteSourceDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("粘贴 Legado 或七猫书源 JSON");
+        input.setTextSize(13);
+        input.setMinLines(6);
+        input.setGravity(Gravity.TOP);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        int pad = dp(16);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        String clip = clipboardText();
+        if (clip.contains("bookSourceUrl") || clip.contains("\"html\"")) {
+            input.setText(clip);
+        }
+        box.addView(input);
+        new AlertDialog.Builder(this)
+                .setTitle("粘贴书源")
+                .setView(box)
+                .setPositiveButton("导入", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        importSourceText(input.getText().toString());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void importSourceText(String text) {
+        try {
+            String names = SourceManager.addFromJson(text);
+            toast("已添加书源：" + names);
+            renderSourceRows();
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            toast("导入失败：" + (msg == null || msg.isEmpty() ? "格式不对" : msg));
+        }
+    }
+
+    private String readUriText(Uri uri) throws Exception {
+        InputStream in = getContentResolver().openInputStream(uri);
+        if (in == null) throw new Exception("读不到文件");
+        try {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] tmp = new byte[8192];
+            int n;
+            while ((n = in.read(tmp)) > 0) buf.write(tmp, 0, n);
+            String text = new String(buf.toByteArray(), "UTF-8");
+            if (text.startsWith("\ufeff")) text = text.substring(1);
+            return text;
+        } finally {
+            try {
+                in.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 隐私书架
@@ -1903,6 +2101,7 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 导入全本
 
     private static final int REQ_IMPORT = 1001;
+    private static final int REQ_SOURCE = 1002;
 
     private void pickFile() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -2071,6 +2270,80 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ------------------------------------------------------------ 书源导入：先上架，再后台逐章抓
+
+    /** 从书源导入一本：取目录 → 立刻上架 → 后台按章抓正文。 */
+    private void startSourceImport(final BookSource src, final Api.BookInfo info) {
+        if (src == null || info == null) return;
+        String bookUrl = info.bookUrl == null ? "" : info.bookUrl.trim();
+        if (bookUrl.isEmpty()) {
+            toast("这本书没有可用的地址");
+            return;
+        }
+        if (runningImportCount() >= MAX_PARALLEL_IMPORT) {
+            toast("同时最多导入 " + MAX_PARALLEL_IMPORT + " 本，等有任务结束再试");
+            return;
+        }
+        importNotice = "";
+        ensureNotifyPermission();
+        toast("正在从「" + src.name + "」取目录…");
+        pendingImports.incrementAndGet();
+        importPool.execute(new Runnable() {
+            @Override public void run() {
+                boolean reserved = true;
+                try {
+                    List<BookSource.TocItem> toc = src.toc(bookUrl);
+                    if (toc == null || toc.isEmpty()) throw new Exception("没找到章节");
+                    final String bookName = info.bookName == null || info.bookName.trim().isEmpty()
+                            ? "书源导入" : info.bookName.trim();
+                    final String bookId = TextBook.bookId(
+                            bookName + "|" + src.id + "|" + bookUrl, 0);
+                    if (isImportingBook(bookId)) throw new Exception("这本书正在导入中");
+
+                    WebImport.Source ws = new WebImport.Source();
+                    ws.url = bookUrl;
+                    ws.title = bookName;
+                    ws.sourceId = src.id;
+                    ws.author = info.author == null ? "" : info.author;
+                    ws.intro = info.abstractText == null ? "" : info.abstractText;
+                    ws.category = info.category == null ? "" : info.category;
+                    for (BookSource.TocItem t : toc) {
+                        ws.chapters.add(new WebImport.Chapter(t.title, t.url));
+                    }
+
+                    final ImportTask task = createImportTask(
+                            bookId, bookName, "web", bookUrl);
+                    pendingImports.decrementAndGet();
+                    reserved = false;
+
+                    final Api.Book webBook = buildWebBook(bookId, bookName, ws);
+                    saveWebImportMeta(bookId, bookName, ws);
+                    saveDirectory(webBook);
+
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            addShelfEntry(bookId, bookName);
+                            if (page == PAGE_INFO) refreshInfoTasks();
+                            else if (page == PAGE_HOME) refreshHomeShelfAfterImport();
+                            toast("已开始导入《" + bookName + "》，可在书架打开阅读");
+                        }
+                    });
+                    reportImportProgress(task, 0, ws.chapters.size());
+                    runWebImport(task, ws, webBook.chapters);
+                } catch (final Exception e) {
+                    final String msg = "导入失败：" + shortError(e);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            toast(msg);
+                        }
+                    });
+                } finally {
+                    if (reserved) pendingImports.decrementAndGet();
+                }
+            }
+        });
+    }
+
     // ------------------------------------------------------------ 网页导入：先上架，再后台逐章抓
 
     /** 网页导入的元数据：书页地址 + 每章正文地址，供后台补章和阅读页现抓。 */
@@ -2102,6 +2375,7 @@ public class MainActivity extends Activity {
         try {
             JSONObject o = new JSONObject();
             o.put("url", src.url);
+            o.put("sourceId", src.sourceId == null ? "" : src.sourceId);
             o.put("title", bookName);
             o.put("author", src.author == null ? "" : src.author);
             o.put("intro", src.intro == null ? "" : src.intro);
@@ -2120,6 +2394,7 @@ public class MainActivity extends Activity {
             // 目录可能变长了：先撤掉“已导入全本”标记，等后台补齐再打上
             new File(getCacheDir(), "imported_" + bookId).delete();
             webUrlCache.remove(bookId);
+            webSourceIdCache.put(bookId, src.sourceId == null ? "" : src.sourceId);
             prefs.edit().putString("name_" + bookId, bookName).apply();
         } catch (Exception ignored) {
         }
@@ -2146,12 +2421,37 @@ public class MainActivity extends Activity {
         return idx >= 0 && idx < urls.size() ? urls.get(idx) : "";
     }
 
+    /** 这本书来自哪个书源；空串表示通用网页抓取。 */
+    private String webSourceId(String bookId) {
+        String cached = webSourceIdCache.get(bookId);
+        if (cached != null) return cached;
+        String found = "";
+        try {
+            JSONObject o = new JSONObject(readText(webMetaFile(bookId)));
+            found = o.optString("sourceId", "");
+        } catch (Exception ignored) {
+        }
+        webSourceIdCache.put(bookId, found);
+        return found;
+    }
+
+    /** 按书源取一章正文；没有来源时退回通用网页抓取。 */
+    private String fetchImportText(String bookId, String url) throws Exception {
+        String sourceId = webSourceId(bookId);
+        if (!sourceId.isEmpty()) {
+            BookSource src = SourceManager.get(sourceId);
+            if (src != null) return src.content(url);
+            throw new Exception("原书源已删除，暂时取不到这一章");
+        }
+        return WebImport.fetchChapterText(url);
+    }
+
     /** 抓一章网页正文：阅读页现读和后台补章共用。 */
     private Api.Content fetchWebChapter(String bookId, Api.Chapter ch) {
         String url = webChapterUrl(bookId, ch.order);
         if (url.isEmpty()) return null;
         try {
-            String text = WebImport.fetchChapterText(url);
+            String text = fetchImportText(bookId, url);
             if (text == null || text.isEmpty()) return null;
             Api.Content c = new Api.Content();
             c.title = ch.title;
@@ -2187,7 +2487,7 @@ public class MainActivity extends Activity {
                 for (int attempt = 0; attempt < 3 && c == null; attempt++) {
                     if (attempt > 0) sleepQuietly(600);
                     try {
-                        String text = WebImport.fetchChapterText(src.chapters.get(i).url);
+                        String text = fetchImportText(bookId, src.chapters.get(i).url);
                         if (text != null && !text.isEmpty()) {
                             c = new Api.Content();
                             c.title = ch.title;
@@ -2195,7 +2495,8 @@ public class MainActivity extends Activity {
                             c.wordNumber = text.length();
                             c.trial = false;
                         }
-                    } catch (Exception ignored) {
+                    } catch (Exception e) {
+                        android.util.Log.w("FanqieImport", "第 " + ch.order + " 章抓取失败", e);
                     }
                 }
                 if (c != null) {
@@ -2257,6 +2558,8 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject(readText(webMetaFile(bookId)));
             WebImport.Source src = new WebImport.Source();
             src.url = o.optString("url");
+            src.sourceId = o.optString("sourceId", "");
+            webSourceIdCache.put(bookId, src.sourceId);
             src.title = o.optString("title");
             src.author = o.optString("author");
             src.intro = o.optString("intro");
@@ -2318,6 +2621,13 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_IMPORT && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             importFile(data.getData());
+        } else if (requestCode == REQ_SOURCE && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            try {
+                importSourceText(readUriText(data.getData()));
+            } catch (Exception e) {
+                toast("读取书源文件失败：" + shortError(e));
+            }
         }
     }
 
@@ -2868,7 +3178,12 @@ public class MainActivity extends Activity {
         findStatus = findViewById(R.id.tv_find_status);
         findProgress = findViewById(R.id.find_progress);
         findList = list;
+        findSourceBar = findViewById(R.id.find_sources);
+        findSimilarBtn = findViewById(R.id.btn_similar);
         findLoadingMore = false;
+        normalizeFindSource();
+        rebuildFindSources();
+        updateFindSimilarVisibility();
 
         findAdapter = new BookAdapter(findResults);
         list.setAdapter(findAdapter);
@@ -2916,8 +3231,13 @@ public class MainActivity extends Activity {
                 findScrollPos = list.getFirstVisiblePosition();
                 View first = list.getChildAt(0);
                 findScrollTop = first == null ? 0 : first.getTop();
+                Api.BookInfo hit = findResults.get(position);
+                if (!BookSource.isFanqieId(hit.sourceId)) {
+                    confirmSourceImport(hit);
+                    return;
+                }
                 returnToFind = true;
-                openBook(findResults.get(position).bookId);
+                openBook(hit.bookId);
             }
         });
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
@@ -2932,6 +3252,83 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    private void normalizeFindSource() {
+        BookSource cur = SourceManager.get(findSourceId);
+        if (cur != null && cur.enabled) return;
+        List<BookSource> list = SourceManager.enabled();
+        findSourceId = list.isEmpty() ? "fanqie" : list.get(0).id;
+    }
+
+    /** 当前找书来源：番茄返回 null。 */
+    private BookSource findSource() {
+        BookSource s = SourceManager.get(findSourceId);
+        if (s == null || !s.enabled || "fanqie".equals(s.type)) return null;
+        return s;
+    }
+
+    private void rebuildFindSources() {
+        if (findSourceBar == null) return;
+        findSourceBar.removeAllViews();
+        List<BookSource> enabled = SourceManager.enabled();
+        if (enabled.isEmpty()) {
+            TextView hint = new TextView(this);
+            hint.setText("没有启用的书源，去「设置 → 书源」打开一个");
+            hint.setTextColor(getResources().getColor(R.color.muted));
+            hint.setTextSize(12);
+            findSourceBar.addView(hint);
+            return;
+        }
+        for (final BookSource s : enabled) {
+            TextView chip = makeRecChip(s.name, s.id.equals(findSourceId), 32);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (s.id.equals(findSourceId)) return;
+                    findSourceId = s.id;
+                    findToken++;
+                    findResults.clear();
+                    findKeyword = "";
+                    findHasMore = false;
+                    findPaged = false;
+                    findLoadingMore = false;
+                    findSourcePage = 1;
+                    findScrollPos = 0;
+                    findScrollTop = 0;
+                    if (findAdapter != null) findAdapter.notifyDataSetChanged();
+                    rebuildFindSources();
+                    updateFindSimilarVisibility();
+                    findStatusText = "从「" + s.name + "」找书，输入书名或作者";
+                    setFindBusy(false, findStatusText);
+                }
+            });
+            findSourceBar.addView(chip);
+        }
+    }
+
+    private void updateFindSimilarVisibility() {
+        if (findSimilarBtn == null) return;
+        findSimilarBtn.setVisibility(findSource() == null ? View.VISIBLE : View.GONE);
+    }
+
+    /** 非番茄结果：先问一句，再把整本目录加入书架后台抓正文。 */
+    private void confirmSourceImport(final Api.BookInfo hit) {
+        final BookSource src = SourceManager.get(hit.sourceId);
+        if (src == null) {
+            toast("这个书源已被删除");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("导入《" + hit.bookName + "》")
+                .setMessage("来自「" + src.name + "」，会先加入书架，再在后台逐章抓取全文。\n"
+                        + "导入期间可以打开阅读，已经抓到的章节断网也能看。")
+                .setPositiveButton("导入", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        startSourceImport(src, hit);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 一页搜索结果。paged=false 表示网页兜底，不支持下页。 */
@@ -2986,6 +3383,11 @@ public class MainActivity extends Activity {
             toast("先输入书名或书号");
             return;
         }
+        BookSource source = findSource();
+        if (source != null) {
+            startExternalFindSearch(source, keyword);
+            return;
+        }
         // 纯数字视为书号：直接在找书页打开，方便从首页搬过来的老习惯
         if (keyword.matches("\\d{6,}")) {
             findLastQuery = keyword;
@@ -3009,6 +3411,7 @@ public class MainActivity extends Activity {
         findOffset = 0;
         findHasMore = false;
         findPaged = false;
+        findSourcePage = 1;
         findLoadingMore = false;
         findSearchId = "";
         findPassback = "";
@@ -3050,10 +3453,121 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 非番茄来源搜索：先取第一页。 */
+    private void startExternalFindSearch(final BookSource src, final String keyword) {
+        findLastQuery = keyword;
+        EditText box = findViewById(R.id.input_find);
+        if (box != null && !keyword.equals(box.getText().toString())) {
+            box.setText(keyword);
+            box.setSelection(keyword.length());
+        }
+        findKeyword = keyword;
+        findOffset = 0;
+        findHasMore = false;
+        findPaged = true;
+        findSourcePage = 1;
+        findLoadingMore = false;
+        findSearchId = "";
+        findPassback = "";
+        findScrollPos = 0;
+        findScrollTop = 0;
+        final int token = ++findToken;
+        setFindBusy(true, "正在从「" + src.name + "」搜索「" + keyword + "」…");
+        findPool.execute(new Runnable() {
+            @Override public void run() {
+                List<Api.BookInfo> rows = null;
+                String err = null;
+                try {
+                    rows = src.search(keyword, 1);
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                final List<Api.BookInfo> result =
+                        rows == null ? new ArrayList<Api.BookInfo>() : rows;
+                final String fail = err;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != findToken || page != PAGE_FIND) return;
+                        findResults.clear();
+                        findResults.addAll(result);
+                        if (findAdapter != null) findAdapter.notifyDataSetChanged();
+                        findHasMore = !result.isEmpty();
+                        findLoadingMore = false;
+                        if (result.isEmpty()) {
+                            setFindBusy(false, "「" + src.name + "」没搜到"
+                                    + (fail == null ? "" : "：" + fail));
+                        } else {
+                            setFindBusy(false, findSummary());
+                            maybeLoadMoreForShortList();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /** 非番茄来源搜索：按页码继续加载（结果去重，没有新书就停）。 */
+    private void loadMoreExternalFind(final BookSource src) {
+        final int pageNo = findSourcePage + 1;
+        if (pageNo > 30) {
+            findHasMore = false;
+            setFindBusy(false, findSummary());
+            return;
+        }
+        final String keyword = findKeyword;
+        final int token = findToken;
+        findLoadingMore = true;
+        setFindBusy(true, "正在从「" + src.name + "」加载更多…（已显示 "
+                + findResults.size() + " 本）");
+        findPool.execute(new Runnable() {
+            @Override public void run() {
+                List<Api.BookInfo> rows = null;
+                String err = null;
+                try {
+                    rows = src.search(keyword, pageNo);
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                final List<Api.BookInfo> result =
+                        rows == null ? new ArrayList<Api.BookInfo>() : rows;
+                final String fail = err;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != findToken || page != PAGE_FIND) {
+                            findLoadingMore = false;
+                            return;
+                        }
+                        int before = findResults.size();
+                        appendFindRows(result);
+                        boolean added = findResults.size() > before;
+                        findSourcePage = pageNo;
+                        findHasMore = added && !result.isEmpty();
+                        findLoadingMore = false;
+                        if (!added && fail != null) {
+                            findHasMore = false;
+                            setFindBusy(false, "加载更多中断：" + fail);
+                            return;
+                        }
+                        setFindBusy(false, findSummary());
+                        if (added) maybeLoadMoreForShortList();
+                    }
+                });
+            }
+        });
+    }
+
     /** 搜索 / 加载更多的状态文案。 */
     private String findSummary() {
         int n = findResults.size();
         if (findKeyword.isEmpty()) return findStatusText;
+        BookSource ext = findSource();
+        if (ext != null) {
+            if (findLoadingMore) {
+                return "正在从「" + ext.name + "」加载更多…（已显示 " + n + " 本）";
+            }
+            return "从「" + ext.name + "」搜索「" + findKeyword + "」：" + n + " 本"
+                    + (findHasMore ? "，滑到底自动继续" : "");
+        }
         if (!findPaged) {
             return "搜索「" + findKeyword + "」：" + n + " 本（网页搜索，结果有限）";
         }
@@ -3069,6 +3583,11 @@ public class MainActivity extends Activity {
     /** 滑到列表底部时自动加载下一页。 */
     private void loadMoreFind() {
         if (findLoadingMore || !findHasMore || findKeyword.isEmpty()) return;
+        BookSource ext = findSource();
+        if (ext != null) {
+            loadMoreExternalFind(ext);
+            return;
+        }
         final String keyword = findKeyword;
         final int offset = findOffset;
         final String searchId = findSearchId;
@@ -3217,6 +3736,7 @@ public class MainActivity extends Activity {
         final ListView list = findViewById(R.id.list_recommend);
         recCategoryBar = findViewById(R.id.rec_categories);
         recChannelBar = findViewById(R.id.rec_channels);
+        recSourceBar = findViewById(R.id.rec_sources);
         recommendStatus = findViewById(R.id.tv_rec_status);
         recommendProgress = findViewById(R.id.rec_progress);
         recommendRefreshBtn = findViewById(R.id.btn_rec_refresh);
@@ -3229,9 +3749,14 @@ public class MainActivity extends Activity {
                 if (position < 0 || position >= recommendRows.size()) return;
                 Object row = recommendRows.get(position);
                 if (!(row instanceof Api.BookInfo)) return;
+                Api.BookInfo hit = (Api.BookInfo) row;
+                if (!BookSource.isFanqieId(hit.sourceId)) {
+                    confirmSourceImport(hit);
+                    return;
+                }
                 returnToFind = true;
                 findReturnPage = PAGE_RECOMMEND;
-                openBook(((Api.BookInfo) row).bookId);
+                openBook(hit.bookId);
             }
         });
 
@@ -3245,22 +3770,194 @@ public class MainActivity extends Activity {
         recommendStatus.setText(recommendStatusText);
         recommendProgress.setVisibility(View.GONE);
         recommendRefreshBtn.setEnabled(true);
+        normalizeRecommendSource();
+        if (SourceManager.enabled().isEmpty()) {
+            rebuildRecommendSources();
+            recommendResults.clear();
+            recommendRows.clear();
+            rebuildRecommendChannels();
+            rebuildRecommendCategories();
+            applyRecommendCategory();
+            setRecommendBusy(false, "没有启用的书源，去「设置 → 书源」打开一个");
+            return;
+        }
         if (reload) {
             recommendStatusText = "正在挑选推荐…";
             recommendResults.clear();
             recommendRows.clear();
             recommendCategory = "全部";
             recommendChannel = "全部";
-            rebuildRecommendChannels();
-            rebuildRecommendCategories();
-            applyRecommendCategory();
-            startRecommend();
+            recommendPage = 1;
+            rebuildRecommendSources();
+            if (recommendSource() == null) {
+                rebuildRecommendChannels();
+                rebuildRecommendCategories();
+                applyRecommendCategory();
+                startRecommend();
+            } else {
+                recommendGenre = "";
+                rebuildExternalGenres();
+                applyExternalRecommendRows();
+                startRecommend();
+            }
         } else {
-            rebuildRecommendChannels();
-            rebuildRecommendCategories();
-            applyRecommendCategory();
-            updateRecommendStatus();
+            rebuildRecommendSources();
+            if (recommendSource() == null) {
+                rebuildRecommendChannels();
+                rebuildRecommendCategories();
+                applyRecommendCategory();
+                updateRecommendStatus();
+            } else {
+                rebuildExternalGenres();
+                applyExternalRecommendRows();
+                updateRecommendStatus();
+            }
         }
+    }
+
+    /** 当前选中的来源被删 / 被关掉时，自动换到第一个启用的来源。 */
+    private void normalizeRecommendSource() {
+        BookSource cur = SourceManager.get(recommendSourceId);
+        if (cur != null && cur.enabled) return;
+        List<BookSource> list = SourceManager.enabled();
+        recommendSourceId = list.isEmpty() ? "fanqie" : list.get(0).id;
+        recommendGenre = "";
+    }
+
+    /** 当前推荐来源：番茄返回 null（走原有逻辑），其它返回书源。 */
+    private BookSource recommendSource() {
+        BookSource s = SourceManager.get(recommendSourceId);
+        if (s == null || !s.enabled || "fanqie".equals(s.type)) return null;
+        return s;
+    }
+
+    private void rebuildRecommendSources() {
+        if (recSourceBar == null) return;
+        recSourceBar.removeAllViews();
+        for (final BookSource s : SourceManager.enabled()) {
+            TextView chip = makeRecChip(s.name, s.id.equals(recommendSourceId), 34);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (s.id.equals(recommendSourceId)) return;
+                    recommendSourceId = s.id;
+                    recommendGenre = "";
+                    recommendCategory = "全部";
+                    recommendChannel = "全部";
+                    recommendPage = 1;
+                    recommendToken++;
+                    recommendResults.clear();
+                    recommendRows.clear();
+                    if (recommendAdapter != null) recommendAdapter.notifyDataSetChanged();
+                    rebuildRecommendSources();
+                    if ("fanqie".equals(s.type)) {
+                        rebuildRecommendChannels();
+                        rebuildRecommendCategories();
+                        applyRecommendCategory();
+                        startRecommend();
+                    } else {
+                        rebuildExternalGenres();
+                        applyExternalRecommendRows();
+                        startRecommend();
+                    }
+                }
+            });
+            recSourceBar.addView(chip);
+        }
+    }
+
+    /** 非番茄来源：把来源自己的分类放进原来频道那一行。 */
+    private void rebuildExternalGenres() {
+        if (recChannelBar == null) return;
+        BookSource src = recommendSource();
+        recChannelBar.removeAllViews();
+        if (recCategoryBar != null) recCategoryBar.setVisibility(View.GONE);
+        if (src == null) return;
+        List<String> genres = src.genres();
+        if (genres.isEmpty()) {
+            recChannelBar.setVisibility(View.GONE);
+            return;
+        }
+        recChannelBar.setVisibility(View.VISIBLE);
+        if (recommendGenre.isEmpty() || !genres.contains(recommendGenre)) {
+            recommendGenre = genres.get(0);
+        }
+        for (final String genre : genres) {
+            TextView chip = makeRecChip(genre, genre.equals(recommendGenre), 32);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (genre.equals(recommendGenre)) return;
+                    recommendGenre = genre;
+                    recommendPage = 1;
+                    rebuildExternalGenres();
+                    startRecommend();
+                }
+            });
+            recChannelBar.addView(chip);
+        }
+    }
+
+    private void applyExternalRecommendRows() {
+        recommendRows.clear();
+        if (recommendResults.isEmpty()) {
+            if (recommendAdapter != null) recommendAdapter.notifyDataSetChanged();
+            return;
+        }
+        BookSource src = SourceManager.get(recommendSourceId);
+        String label = src == null ? "书源" : src.name;
+        if (!recommendGenre.isEmpty()) label += " · " + recommendGenre;
+        recommendRows.add(label + " · " + recommendResults.size() + " 本");
+        recommendRows.addAll(recommendResults);
+        if (recommendAdapter != null) recommendAdapter.notifyDataSetChanged();
+    }
+
+    /** 非番茄来源的推荐 / 分类列表。 */
+    private void startExternalRecommend(final boolean grow) {
+        final BookSource src = recommendSource();
+        if (src == null) return;
+        final int token = ++recommendToken;
+        final int pageNo = grow ? recommendPage + 1 : 1;
+        final String genre = recommendGenre;
+        setRecommendBusy(true, "正在从「" + src.name + "」挑选…");
+        findPool.execute(new Runnable() {
+            @Override public void run() {
+                List<Api.BookInfo> rows = null;
+                String err = null;
+                try {
+                    rows = src.recommend(genre, pageNo);
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                final List<Api.BookInfo> result =
+                        rows == null ? new ArrayList<Api.BookInfo>() : rows;
+                final String fail = err;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != recommendToken || page != PAGE_RECOMMEND) return;
+                        if (result.isEmpty()) {
+                            if (grow && pageNo > 1) {
+                                recommendPage = 1;
+                                startExternalRecommend(false);
+                                return;
+                            }
+                            recommendResults.clear();
+                            applyExternalRecommendRows();
+                            setRecommendBusy(false, "「" + src.name + "」暂时没有内容"
+                                    + (fail == null ? "" : "：" + fail));
+                            return;
+                        }
+                        recommendPage = pageNo;
+                        recommendResults.clear();
+                        recommendResults.addAll(result);
+                        applyExternalRecommendRows();
+                        StringBuilder sb = new StringBuilder();
+                        sb.append(src.name);
+                        if (!genre.isEmpty()) sb.append(" · ").append(genre);
+                        sb.append(" · ").append(result.size()).append(" 本 · 换一批看更多");
+                        setRecommendBusy(false, sb.toString());
+                    }
+                });
+            }
+        });
     }
 
     /** 官方书城推荐优先；签名不可用时用书库热门兜底。 */
@@ -3270,6 +3967,10 @@ public class MainActivity extends Activity {
 
     /** grow=false 时优先用已缓存的推荐池，不联网；grow=true 时补充新内容。 */
     private void startRecommend(final boolean grow) {
+        if (recommendSource() != null) {
+            startExternalRecommend(grow);
+            return;
+        }
         final int token = ++recommendToken;
 
         if (!grow && MobileApi.hasRecommendPool()) {
@@ -3522,6 +4223,14 @@ public class MainActivity extends Activity {
 
     private void updateRecommendStatus() {
         if (recommendResults.isEmpty()) return;
+        BookSource src = recommendSource();
+        if (src != null) {
+            StringBuilder sb = new StringBuilder(src.name);
+            if (!recommendGenre.isEmpty()) sb.append(" · ").append(recommendGenre);
+            sb.append(" · ").append(recommendResults.size()).append(" 本 · 换一批看更多");
+            setRecommendBusy(false, sb.toString());
+            return;
+        }
         int n = recommendVisibleCount();
         int pool = MobileApi.recommendPoolSize();
         StringBuilder sb = new StringBuilder();
@@ -3612,8 +4321,10 @@ public class MainActivity extends Activity {
             abs.setText(abstractText);
             abs.setVisibility(abstractText.isEmpty() ? View.GONE : View.VISIBLE);
 
+            similar.setVisibility(BookSource.isFanqieId(b.sourceId) ? View.VISIBLE : View.GONE);
             similar.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
+                    if (!BookSource.isFanqieId(b.sourceId)) return;
                     if (page != PAGE_FIND) showFind(page);
                     startFindSimilar(b);
                 }
@@ -3673,8 +4384,10 @@ public class MainActivity extends Activity {
             abs.setText(abstractText);
             abs.setVisibility(abstractText.isEmpty() ? View.GONE : View.VISIBLE);
 
+            similar.setVisibility(BookSource.isFanqieId(b.sourceId) ? View.VISIBLE : View.GONE);
             similar.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
+                    if (!BookSource.isFanqieId(b.sourceId)) return;
                     if (page != PAGE_FIND) showFind(page);
                     startFindSimilar(b);
                 }
@@ -5135,6 +5848,8 @@ public class MainActivity extends Activity {
         } else if (page == PAGE_SETTINGS) {
             showHome();
         } else if (page == PAGE_INFO) {
+            showSettings();
+        } else if (page == PAGE_SOURCES) {
             showSettings();
         } else if (page == PAGE_PRIVACY) {
             showSettings();
