@@ -258,6 +258,10 @@ public class MainActivity extends Activity {
     private String recommendSourceId = "fanqie";
     private int recommendPage = 1;
     private String recommendGenre = "";
+    private String recommendExternalChannel = "全部频道";
+    private static final String EXT_ALL = "全部频道";
+    private static final String EXT_MALE = "男频";
+    private static final String EXT_FEMALE = "女频";
 
     // 番茄书库翻页：真实频道 / 分类 + 页码
     private LinearLayout recPagerBar;
@@ -3852,6 +3856,7 @@ public class MainActivity extends Activity {
                 startRecommend();
             } else {
                 recommendGenre = "";
+                recommendExternalChannel = "全部频道";
                 rebuildExternalGenres();
                 applyExternalRecommendRows();
                 updateRecommendPager();
@@ -3879,6 +3884,7 @@ public class MainActivity extends Activity {
         List<BookSource> list = SourceManager.enabled();
         recommendSourceId = list.isEmpty() ? "fanqie" : list.get(0).id;
         recommendGenre = "";
+        recommendExternalChannel = "全部频道";
     }
 
     /** 当前推荐来源：番茄返回 null（走原有逻辑），其它返回书源。 */
@@ -3898,6 +3904,7 @@ public class MainActivity extends Activity {
                     if (s.id.equals(recommendSourceId)) return;
                     recommendSourceId = s.id;
                     recommendGenre = "";
+                    recommendExternalChannel = "全部频道";
                     recommendPage = 1;
                     recommendLibGender = -1;
                     recommendLibCategory = -1;
@@ -3926,35 +3933,133 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 非番茄来源：把来源自己的分类放进原来频道那一行。 */
+    /** 非番茄来源：频道 + 分类两行，分类名去掉「排行榜」等后缀。 */
     private void rebuildExternalGenres() {
-        if (recChannelBar == null) return;
+        if (recChannelBar == null || recCategoryBar == null) return;
         BookSource src = recommendSource();
         recChannelBar.removeAllViews();
-        if (recCategoryBar != null) recCategoryBar.setVisibility(View.GONE);
+        recCategoryBar.removeAllViews();
         if (src == null) return;
         List<String> genres = src.genres();
         if (genres.isEmpty()) {
             recChannelBar.setVisibility(View.GONE);
+            recCategoryBar.setVisibility(View.GONE);
             return;
         }
         recChannelBar.setVisibility(View.VISIBLE);
-        if (recommendGenre.isEmpty() || !genres.contains(recommendGenre)) {
-            recommendGenre = genres.get(0);
-        }
-        for (final String genre : genres) {
-            TextView chip = makeRecChip(genre, genre.equals(recommendGenre), 32);
+        recCategoryBar.setVisibility(View.VISIBLE);
+
+        for (final String channel : new String[]{EXT_ALL, EXT_MALE, EXT_FEMALE}) {
+            if (!EXT_ALL.equals(channel)
+                    && !externalChannelHasGenre(src, genres, channel)) continue;
+            TextView chip = makeRecChip(channel,
+                    channel.equals(recommendExternalChannel), 32);
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    if (genre.equals(recommendGenre)) return;
-                    recommendGenre = genre;
+                    if (channel.equals(recommendExternalChannel)) return;
+                    recommendExternalChannel = channel;
                     recommendPage = 1;
+                    ensureExternalGenre(src, genres);
                     rebuildExternalGenres();
                     startRecommend();
                 }
             });
             recChannelBar.addView(chip);
         }
+        if (!externalChannelHasGenre(src, genres, recommendExternalChannel)) {
+            recommendExternalChannel = EXT_ALL;
+        }
+        ensureExternalGenre(src, genres);
+        for (final String raw : genres) {
+            if (!externalGenreVisible(src, raw, recommendExternalChannel)) continue;
+            TextView chip = makeRecChip(externalGenreName(src, raw),
+                    raw.equals(recommendGenre), 34);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (raw.equals(recommendGenre)) return;
+                    recommendGenre = raw;
+                    recommendPage = 1;
+                    rebuildExternalGenres();
+                    startRecommend();
+                }
+            });
+            recCategoryBar.addView(chip);
+        }
+    }
+
+    private void ensureExternalGenre(BookSource src, List<String> genres) {
+        if (!recommendGenre.isEmpty()) {
+            for (String g : genres) {
+                if (g.equals(recommendGenre)
+                        && externalGenreVisible(src, g, recommendExternalChannel)) {
+                    return;
+                }
+            }
+        }
+        for (String g : genres) {
+            if (externalGenreVisible(src, g, recommendExternalChannel)) {
+                recommendGenre = g;
+                return;
+            }
+        }
+        recommendGenre = genres.get(0);
+    }
+
+    private static boolean externalChannelHasGenre(BookSource src, List<String> genres,
+                                                   String channel) {
+        for (String g : genres) {
+            if (externalGenreVisible(src, g, channel)) return true;
+        }
+        return false;
+    }
+
+    private static boolean externalGenreVisible(BookSource src, String raw, String channel) {
+        if (EXT_ALL.equals(channel)) return true;
+        String ch = externalGenreChannel(src, raw);
+        return ch.isEmpty() || ch.equals(channel);
+    }
+
+    private static String externalGenreChannel(BookSource src, String raw) {
+        String name = externalGenreName(src, raw);
+        if (externalGenreNeutral(src, name)) return "";
+        if (externalGenreFemale(src, name)) return EXT_FEMALE;
+        return EXT_MALE;
+    }
+
+    private static boolean externalGenreFemale(BookSource src, String name) {
+        if ("qimao".equals(src.type)) {
+            return containsAny(name, "言情", "总裁", "豪门", "宫闱", "宅斗",
+                    "甜宠", "女强", "种田经商");
+        }
+        if ("legado".equals(src.type)) {
+            return containsAny(name, "言情");
+        }
+        return containsAny(name, "言情", "女频", "甜宠", "宫斗", "宅斗",
+                "总裁", "豪门", "王妃", "公主", "女强", "娇妻");
+    }
+
+    private static boolean externalGenreNeutral(BookSource src, String name) {
+        if ("qimao".equals(src.type)) {
+            return containsAny(name, "穿越", "重生", "悬疑");
+        }
+        if ("legado".equals(src.type)) {
+            return containsAny(name, "悬疑", "现实");
+        }
+        return containsAny(name, "穿越", "重生", "悬疑", "现实");
+    }
+
+    private static String externalGenreName(BookSource src, String raw) {
+        String name = raw == null ? "" : raw.trim();
+        if (name.endsWith("排行榜")) name = name.substring(0, name.length() - 3).trim();
+        if (name.startsWith("■")) name = name.substring(1).trim();
+        return name.isEmpty() ? "推荐" : name;
+    }
+
+    private static boolean containsAny(String text, String... keys) {
+        for (String k : keys) {
+            if (text.contains(k)) return true;
+        }
+        return false;
     }
 
     private void applyExternalRecommendRows() {
@@ -3965,7 +4070,9 @@ public class MainActivity extends Activity {
         }
         BookSource src = SourceManager.get(recommendSourceId);
         String label = src == null ? "书源" : src.name;
-        if (!recommendGenre.isEmpty()) label += " · " + recommendGenre;
+        if (!recommendGenre.isEmpty()) {
+            label += " · " + externalGenreName(src, recommendGenre);
+        }
         recommendRows.add(label + " · " + recommendResults.size() + " 本");
         recommendRows.addAll(recommendResults);
         if (recommendAdapter != null) recommendAdapter.notifyDataSetChanged();
@@ -4012,7 +4119,9 @@ public class MainActivity extends Activity {
                         applyExternalRecommendRows();
                         StringBuilder sb = new StringBuilder();
                         sb.append(src.name);
-                        if (!genre.isEmpty()) sb.append(" · ").append(genre);
+                        if (!genre.isEmpty()) {
+                            sb.append(" · ").append(externalGenreName(src, genre));
+                        }
                         sb.append(" · ").append(result.size()).append(" 本 · 换一批看更多");
                         setRecommendBusy(false, sb.toString());
                     }
@@ -4274,7 +4383,9 @@ public class MainActivity extends Activity {
         if (src != null) {
             if (recommendResults.isEmpty()) return;
             StringBuilder sb = new StringBuilder(src.name);
-            if (!recommendGenre.isEmpty()) sb.append(" · ").append(recommendGenre);
+            if (!recommendGenre.isEmpty()) {
+                sb.append(" · ").append(externalGenreName(src, recommendGenre));
+            }
             sb.append(" · ").append(recommendResults.size()).append(" 本 · 换一批看更多");
             setRecommendBusy(false, sb.toString());
             return;
