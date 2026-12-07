@@ -259,6 +259,8 @@ public class MainActivity extends Activity {
     private int recommendPage = 1;
     private String recommendGenre = "";
     private String recommendExternalChannel = "全部频道";
+    private boolean recommendExternalHasMore = true;
+    private String externalFirstBookId = "";
     private static final String EXT_ALL = "全部频道";
     private static final String EXT_MALE = "男频";
     private static final String EXT_FEMALE = "女频";
@@ -3815,13 +3817,18 @@ public class MainActivity extends Activity {
         recPrevBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (recommendBusy || recommendPage <= 1) return;
-                loadLibraryPage(recommendPage - 1);
+                if (recommendSource() != null) loadExternalPage(recommendPage - 1);
+                else loadLibraryPage(recommendPage - 1);
             }
         });
         recNextBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (recommendBusy || !recommendLibHasMore) return;
-                loadLibraryPage(recommendPage + 1);
+                if (recommendBusy) return;
+                if (recommendSource() != null) {
+                    if (recommendExternalHasMore) loadExternalPage(recommendPage + 1);
+                } else if (recommendLibHasMore) {
+                    loadLibraryPage(recommendPage + 1);
+                }
             }
         });
 
@@ -3843,7 +3850,7 @@ public class MainActivity extends Activity {
             recommendStatusText = "正在挑选推荐…";
             recommendResults.clear();
             recommendRows.clear();
-            recommendPage = 1;
+            resetExternalPaging();
             recommendLibGender = -1;
             recommendLibCategory = -1;
             recommendLibTotal = 0;
@@ -3906,6 +3913,8 @@ public class MainActivity extends Activity {
                     recommendGenre = "";
                     recommendExternalChannel = "全部频道";
                     recommendPage = 1;
+                    recommendExternalHasMore = true;
+                    externalFirstBookId = "";
                     recommendLibGender = -1;
                     recommendLibCategory = -1;
                     recommendLibTotal = 0;
@@ -3958,7 +3967,7 @@ public class MainActivity extends Activity {
                 @Override public void onClick(View v) {
                     if (channel.equals(recommendExternalChannel)) return;
                     recommendExternalChannel = channel;
-                    recommendPage = 1;
+                    resetExternalPaging();
                     ensureExternalGenre(src, genres);
                     rebuildExternalGenres();
                     startRecommend();
@@ -3978,7 +3987,7 @@ public class MainActivity extends Activity {
                 @Override public void onClick(View v) {
                     if (raw.equals(recommendGenre)) return;
                     recommendGenre = raw;
-                    recommendPage = 1;
+                    resetExternalPaging();
                     rebuildExternalGenres();
                     startRecommend();
                 }
@@ -4073,25 +4082,34 @@ public class MainActivity extends Activity {
         if (!recommendGenre.isEmpty()) {
             label += " · " + externalGenreName(src, recommendGenre);
         }
+        label += " · 第 " + recommendPage + " 页";
         recommendRows.add(label + " · " + recommendResults.size() + " 本");
         recommendRows.addAll(recommendResults);
         if (recommendAdapter != null) recommendAdapter.notifyDataSetChanged();
     }
 
-    /** 非番茄来源的推荐 / 分类列表。 */
-    private void startExternalRecommend(final boolean grow) {
+    private void resetExternalPaging() {
+        recommendPage = 1;
+        recommendExternalHasMore = true;
+        externalFirstBookId = "";
+    }
+
+    /** 非番茄来源：按页码取一页，翻页时替换列表。 */
+    private void loadExternalPage(final int pageNo) {
         final BookSource src = recommendSource();
         if (src == null) return;
         final int token = ++recommendToken;
-        final int pageNo = grow ? recommendPage + 1 : 1;
+        final int safePage = Math.max(1, pageNo);
         final String genre = recommendGenre;
-        setRecommendBusy(true, "正在从「" + src.name + "」挑选…");
+        final String genreLabel = externalGenreName(src, genre);
+        setRecommendBusy(true, "正在从「" + src.name + "」加载第 " + safePage + " 页…");
+        updateRecommendPager();
         findPool.execute(new Runnable() {
             @Override public void run() {
                 List<Api.BookInfo> rows = null;
                 String err = null;
                 try {
-                    rows = src.recommend(genre, pageNo);
+                    rows = src.recommend(genre, safePage);
                 } catch (Exception e) {
                     err = e.getMessage();
                 }
@@ -4102,28 +4120,46 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         if (token != recommendToken || page != PAGE_RECOMMEND) return;
                         if (result.isEmpty()) {
-                            if (grow && pageNo > 1) {
-                                recommendPage = 1;
-                                startExternalRecommend(false);
-                                return;
+                            recommendExternalHasMore = false;
+                            if (safePage > 1) {
+                                setRecommendBusy(false, src.name
+                                        + (genre.isEmpty() ? "" : " · " + genreLabel)
+                                        + " · 第 " + recommendPage + " 页 · 已经是最后一页");
+                            } else {
+                                recommendResults.clear();
+                                applyExternalRecommendRows();
+                                setRecommendBusy(false, "「" + src.name + "」暂时没有内容"
+                                        + (fail == null ? "" : "：" + fail));
                             }
-                            recommendResults.clear();
-                            applyExternalRecommendRows();
-                            setRecommendBusy(false, "「" + src.name + "」暂时没有内容"
-                                    + (fail == null ? "" : "：" + fail));
+                            updateRecommendPager();
                             return;
                         }
-                        recommendPage = pageNo;
+                        String firstId = result.get(0).bookId;
+                        // 有些书源不支持页码，取到的还是同一批，按「已到最后一页」处理
+                        if (safePage > 1 && firstId != null
+                                && firstId.equals(externalFirstBookId)) {
+                            recommendExternalHasMore = false;
+                            setRecommendBusy(false, src.name
+                                    + (genre.isEmpty() ? "" : " · " + genreLabel)
+                                    + " · 第 " + recommendPage + " 页 · 已经是最后一页");
+                            updateRecommendPager();
+                            return;
+                        }
+                        externalFirstBookId = firstId == null ? "" : firstId;
+                        recommendExternalHasMore = true;
+                        recommendPage = safePage;
                         recommendResults.clear();
                         recommendResults.addAll(result);
                         applyExternalRecommendRows();
                         StringBuilder sb = new StringBuilder();
                         sb.append(src.name);
                         if (!genre.isEmpty()) {
-                            sb.append(" · ").append(externalGenreName(src, genre));
+                            sb.append(" · ").append(genreLabel);
                         }
-                        sb.append(" · ").append(result.size()).append(" 本 · 换一批看更多");
+                        sb.append(" · 第 ").append(safePage).append(" 页 · ")
+                                .append(result.size()).append(" 本 · 可继续翻页");
                         setRecommendBusy(false, sb.toString());
+                        updateRecommendPager();
                     }
                 });
             }
@@ -4137,7 +4173,7 @@ public class MainActivity extends Activity {
 
     private void startRecommend(final boolean grow) {
         if (recommendSource() != null) {
-            startExternalRecommend(grow);
+            loadExternalPage(grow ? recommendPage + 1 : 1);
             return;
         }
         loadLibraryPage(grow ? recommendPage + 1 : 1);
@@ -4253,16 +4289,17 @@ public class MainActivity extends Activity {
     private void updateRecommendPager() {
         boolean fanqie = recommendSource() == null;
         if (recPagerBar != null) {
-            recPagerBar.setVisibility(fanqie ? View.VISIBLE : View.GONE);
+            recPagerBar.setVisibility(View.VISIBLE);
         }
         if (recommendRefreshBtn != null) {
-            recommendRefreshBtn.setVisibility(fanqie ? View.GONE : View.VISIBLE);
+            recommendRefreshBtn.setVisibility(View.GONE);
         }
         if (recPageText != null) {
             recPageText.setText("第 " + Math.max(1, recommendPage) + " 页");
         }
+        boolean hasMore = fanqie ? recommendLibHasMore : recommendExternalHasMore;
         if (recPrevBtn != null) recPrevBtn.setEnabled(!recommendBusy && recommendPage > 1);
-        if (recNextBtn != null) recNextBtn.setEnabled(!recommendBusy && recommendLibHasMore);
+        if (recNextBtn != null) recNextBtn.setEnabled(!recommendBusy && hasMore);
     }
 
     private int dp(int value) {
@@ -4386,7 +4423,9 @@ public class MainActivity extends Activity {
             if (!recommendGenre.isEmpty()) {
                 sb.append(" · ").append(externalGenreName(src, recommendGenre));
             }
-            sb.append(" · ").append(recommendResults.size()).append(" 本 · 换一批看更多");
+            sb.append(" · 第 ").append(recommendPage).append(" 页 · ")
+                    .append(recommendResults.size()).append(" 本");
+            sb.append(recommendExternalHasMore ? " · 可继续翻页" : " · 已到最后一页");
             setRecommendBusy(false, sb.toString());
             return;
         }
