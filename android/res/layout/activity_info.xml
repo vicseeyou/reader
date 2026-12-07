@@ -32,7 +32,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="信息"
+                android:text="导入任务"
                 android:textColor="@color/ink"
                 android:textSize="18sp"
                 android:textStyle="bold" />
@@ -41,7 +41,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="导入进度"
+                android:text="导入进度 · 停止 · 补抓缺章"
                 android:textColor="@color/muted"
                 android:textSize="12sp" />
         </LinearLayout>

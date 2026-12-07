@@ -445,9 +445,6 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_import).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showImportChooser(); }
         });
-        findViewById(R.id.btn_info).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showInfo(); }
-        });
         findViewById(R.id.btn_settings).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showSettings(); }
         });
@@ -470,7 +467,7 @@ public class MainActivity extends Activity {
         infoTaskList = findViewById(R.id.info_task_list);
 
         findViewById(R.id.btn_info_back).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showHome(); }
+            @Override public void onClick(View v) { showSettings(); }
         });
         refreshInfoTasks();
     }
@@ -1434,6 +1431,21 @@ public class MainActivity extends Activity {
             privacy.setContentDescription("隐私"
                     + (n > 0 ? "，已隐藏 " + n + " 本" : ""));
         }
+        TextView imp = findViewById(R.id.tv_import_status);
+        if (imp != null) {
+            int running = runningImportCount();
+            int total;
+            synchronized (importTasks) {
+                total = importTasks.size();
+            }
+            if (running > 0) {
+                imp.setText("正在导入 " + running + " 本 · 点此查看进度");
+            } else if (total > 0) {
+                imp.setText(total + " 条导入记录 · 点此查看进度");
+            } else {
+                imp.setText("暂无导入任务");
+            }
+        }
     }
 
     private void applyStatusBar() {
@@ -1475,6 +1487,9 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, SignerActivity.class));
             }
+        });
+        findViewById(R.id.row_import_tasks).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showInfo(); }
         });
 
         Switch dark = findViewById(R.id.sw_dark);
@@ -5120,7 +5135,7 @@ public class MainActivity extends Activity {
         } else if (page == PAGE_SETTINGS) {
             showHome();
         } else if (page == PAGE_INFO) {
-            showHome();
+            showSettings();
         } else if (page == PAGE_PRIVACY) {
             showSettings();
         } else {
