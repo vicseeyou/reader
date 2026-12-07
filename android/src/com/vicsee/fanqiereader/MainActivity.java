@@ -284,6 +284,14 @@ public class MainActivity extends Activity {
             "都市种田", "都市脑洞", "都市日常", "玄幻脑洞", "玄幻言情", "宫斗宅斗",
             "豪门总裁", "战神赘婿", "动漫衍生", "星光璀璨", "游戏体育", "职场婚恋",
             "双女主", "传统玄幻", "都市修真", "年代", "种田", "快穿"};
+    /** 官网按频道过滤后的主分类，顺序与官网一致。 */
+    private static final int[] REC_LIB_CAT_MALE_IDS = {
+            1141, 1140, 8, 1016, 1014, 751, 539, 504, 273, 272, 263, 262, 261,
+            257, 27, 718, 746, 258, 124};
+    private static final int[] REC_LIB_CAT_FEMALE_IDS = {
+            747, 1139, 8, 1015, 1017, 539, 749, 275, 253, 267, 248, 246, 748,
+            718, 745, 746, 750, 704, 79, 23, 24};
+    private static final int[] REC_LIB_CAT_PUBLISH_IDS = {8, 539, 718, 746};
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -4191,6 +4199,21 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 当前频道对应的官网分类集合（与番茄网页一致，男频不出现女频分类）。 */
+    private int[] recommendCategoryIds() {
+        if (recommendLibGender == 1) return REC_LIB_CAT_MALE_IDS;
+        if (recommendLibGender == 0) return REC_LIB_CAT_FEMALE_IDS;
+        if (recommendLibGender == 2) return REC_LIB_CAT_PUBLISH_IDS;
+        return REC_LIB_CAT_IDS;
+    }
+
+    private static String recommendCategoryName(int id) {
+        for (int i = 0; i < REC_LIB_CAT_IDS.length; i++) {
+            if (REC_LIB_CAT_IDS[i] == id) return REC_LIB_CAT_NAMES[i];
+        }
+        return "全部分类";
+    }
+
     /** 番茄书库真实主分类 chips（服务端过滤，可连续翻页）。 */
     private void rebuildRecommendCategories() {
         if (recCategoryBar == null) return;
@@ -4207,9 +4230,10 @@ public class MainActivity extends Activity {
             }
         });
         recCategoryBar.addView(all);
-        for (int i = 0; i < REC_LIB_CAT_IDS.length; i++) {
-            final int id = REC_LIB_CAT_IDS[i];
-            TextView chip = makeRecChip(REC_LIB_CAT_NAMES[i],
+        int[] ids = recommendCategoryIds();
+        for (int i = 0; i < ids.length; i++) {
+            final int id = ids[i];
+            TextView chip = makeRecChip(recommendCategoryName(id),
                     id == recommendLibCategory, 34);
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -4229,10 +4253,8 @@ public class MainActivity extends Activity {
         for (int i = 0; i < REC_LIB_GENDERS.length; i++) {
             if (REC_LIB_GENDERS[i] == recommendLibGender) ch = REC_LIB_CHANNEL_NAMES[i];
         }
-        String cat = "全部分类";
-        for (int i = 0; i < REC_LIB_CAT_IDS.length; i++) {
-            if (REC_LIB_CAT_IDS[i] == recommendLibCategory) cat = REC_LIB_CAT_NAMES[i];
-        }
+        String cat = recommendLibCategory == -1
+                ? "全部分类" : recommendCategoryName(recommendLibCategory);
         return ch + " / " + cat;
     }
 
