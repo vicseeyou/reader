@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Outline;
@@ -54,12 +55,15 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -130,6 +134,8 @@ public class MainActivity extends Activity {
         String url = "";
         /** 任务是否被用户停止 */
         volatile boolean cancelled;
+        /** 用户主动点过「停止」：不参与自动续传，只有手动点「继续导入」才接着抓 */
+        boolean userStopped;
 
         boolean isRunning() {
             return "running".equals(state);
@@ -140,6 +146,8 @@ public class MainActivity extends Activity {
     private static final List<ImportTask> importTasks =
             Collections.synchronizedList(new ArrayList<ImportTask>());
     private String importNotice = "";
+    /** 导入时刷书架的节流：太频繁会把正在滑动的行打断 */
+    private long lastShelfImportRefresh;
 
     // 导入任务持久化：App 被杀掉后，下次打开「信息」还能接着抓
     private static final String TASK_LIST = "import_task_list";
@@ -507,6 +515,11 @@ public class MainActivity extends Activity {
         loadShelfLocalCounts();
         showShelfUpdateHint();
         autoCheckShelfUpdates();
+        // 上次没抓完的导入（进程被杀 / 站点限流）自动接着抓，避免书架永远停在「未导完」
+        autoResumeImports();
+        // 上次排队等位的链接接着排，有空位就自动开始
+        restoreLinkQueue();
+        pumpLinkImportQueue();
     }
     private void showShelf() {
         showHome();
@@ -548,6 +561,19 @@ public class MainActivity extends Activity {
         });
 
         infoTaskList.removeAllViews();
+        int queued;
+        synchronized (linkImportQueue) {
+            queued = linkImportQueue.size();
+        }
+        if (queued > 0) {
+            // 排队中的链接还没建任务，单独提示一下，别让人以为没反应
+            TextView tip = new TextView(this);
+            tip.setText("还有 " + queued + " 个链接在排队，前面的导完会自动开始");
+            tip.setTextSize(12);
+            tip.setTextColor(getResources().getColor(R.color.muted));
+            tip.setPadding(dp(4), 0, dp(4), dp(10));
+            infoTaskList.addView(tip);
+        }
         if (list.isEmpty()) {
             infoEmptyText.setVisibility(View.VISIBLE);
             return;
@@ -641,9 +667,11 @@ public class MainActivity extends Activity {
     private void stopImportTask(ImportTask task) {
         task.cancelled = true;
         task.state = "paused";
+        task.userStopped = true;
         persistImportTasks();
         toast("已停止《" + task.title + "》的导入");
         refreshInfoTasks();
+        pumpLinkImportQueue();
     }
 
     /**
@@ -658,6 +686,7 @@ public class MainActivity extends Activity {
         persistImportTasks();
         toast("已删除导入记录，书和已下载内容都保留");
         refreshInfoTasks();
+        pumpLinkImportQueue();
     }
 
     /** 继续一条中断的导入任务。 */
@@ -775,7 +804,9 @@ public class MainActivity extends Activity {
                     if (task.cancelled) break;
                     Api.Chapter ch = byOrder.get(order);
                     if (ch == null) continue;
-                    if (readChapterCache(task.bookId, order) != null) {
+                    Api.Content cached = readChapterCache(task.bookId, order);
+                    // 缓存里只有试读、而这台机器能签名时，说明该重取
+                    if (cached != null && (!cached.trial || !MobileApi.isReady())) {
                         task.failedOrders.remove(order);
                         ok++;
                         continue;
@@ -815,9 +846,12 @@ public class MainActivity extends Activity {
                     }
                     if (c != null && c.text != null && !c.text.isEmpty()) {
                         writeChapterCache(task.bookId, order, c);
-                        memCache.put(task.bookId + ":" + order, c);
-                        task.failedOrders.remove(order);
-                        ok++;
+                        // 试读只是兜底，章节还得留在补抓队列里
+                        if (!c.trial) {
+                            memCache.put(task.bookId + ":" + order, c);
+                            task.failedOrders.remove(order);
+                            ok++;
+                        }
                     }
                     sleepQuietly(200);
                 }
@@ -918,21 +952,13 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    /** 左滑后露出的三个操作：0 改名 / 1 更新 / 2 移除。 */
+    /** 左滑后露出的三个操作：0 改名 / 1 导出 / 2 移除（更新统一走书架下拉）。 */
     private void onShelfAction(final ShelfBook s, int index) {
         closeOpenShelfRow();
         if (index == 0) {
             showRenameDialog(s);
         } else if (index == 1) {
-            if (isWebImported(s.bookId) && !isImported(s.bookId)) {
-                resumeWebImport(s.bookId, shelfDisplayName(s));
-                return;
-            }
-            if (isLocalBook(s.bookId)) {
-                toast("导入的书不需要更新");
-                return;
-            }
-            startSingleShelfUpdate(s);
+            exportBookTxt(s);
         } else {
             confirmRemoveShelf(s);
         }
@@ -1190,11 +1216,20 @@ public class MainActivity extends Activity {
             return;
         }
         final List<ShelfBook> candidates = new ArrayList<>();
+        // 网页导入没抓完的：下拉就当「继续导入」
+        final List<ShelfBook> unfinished = new ArrayList<>();
         for (ShelfBook s : shelfBooks) {
-            if (!isLocalBook(s.bookId)) candidates.add(s);
+            if (isWebImported(s.bookId) && !isImported(s.bookId)) unfinished.add(s);
+            else if (!isLocalBook(s.bookId)) candidates.add(s);
+        }
+        for (ShelfBook s : unfinished) {
+            if (runningImportCount() >= MAX_PARALLEL_IMPORT) break;
+            resumeWebImport(s.bookId, shelfDisplayName(s), true);
         }
         if (candidates.isEmpty()) {
-            toast("导入的书不需要更新");
+            toast(unfinished.isEmpty()
+                    ? "所有书都已经是最新"
+                    : "继续导入 " + unfinished.size() + " 本，进度见「信息」");
             return;
         }
         shelfUpdating = true;
@@ -1403,7 +1438,11 @@ public class MainActivity extends Activity {
             }
             for (Api.Chapter c : chunk) {
                 Api.Content cc = batch == null ? null : batch.contents.get(c.itemId);
-                if (cc == null || cc.text == null || cc.text.isEmpty()) {
+                if (cc != null && cc.trial) {
+                    writeChapterCache(bookId, c.order, cc);
+                    missingOrders.add(c.order);
+                    updateFailed.add(c.order);
+                } else if (cc == null || cc.text == null || cc.text.isEmpty()) {
                     // 批量没拿到的先记下，批量跑完再逐章重试
                     missingOrders.add(c.order);
                     updateFailed.add(c.order);
@@ -1432,7 +1471,8 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
             }
-            if (cc == null || cc.text == null || cc.text.isEmpty()) {
+            if (cc != null && cc.trial) writeChapterCache(bookId, c.order, cc);
+            if (cc == null || cc.text == null || cc.text.isEmpty() || cc.trial) {
                 r.fail++;
             } else {
                 writeChapterCache(bookId, c.order, cc);
@@ -1567,6 +1607,19 @@ public class MainActivity extends Activity {
         findViewById(R.id.row_sources).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showSources(); }
         });
+        View rowExport = findViewById(R.id.row_export);
+        if (rowExport != null) {
+            rowExport.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { exportShelfTxt(); }
+            });
+        }
+        TextView exportStatus = findViewById(R.id.tv_export_status);
+        if (exportStatus != null) {
+            int n = loadShelf().size();
+            exportStatus.setText(n == 0
+                    ? "书架还没有书"
+                    : "书架 " + n + " 本，每本一个 txt，存到「下载/" + TxtExport.FOLDER + "」");
+        }
 
         Switch dark = findViewById(R.id.sw_dark);
         dark.setChecked(prefs.getBoolean("dark_mode", false));
@@ -2032,7 +2085,7 @@ public class MainActivity extends Activity {
                 boolean running = it != null && it.isRunning();
                 local.setText(running
                         ? (s.local > 0 ? "后台导入中 · 本机 " + s.local + " 章" : "后台导入中…")
-                        : (s.local > 0 ? "本机已存 " + s.local + " 章 · 未导完" : "未导完，点更新继续"));
+                        : (s.local > 0 ? "本机已存 " + s.local + " 章 · 未导完" : "未导完，点开继续导入"));
             } else if (isLocalBook(s.bookId) || s.local == -2) {
                 local.setText("已导入全本");
             } else if (s.local > 0) {
@@ -2093,6 +2146,7 @@ public class MainActivity extends Activity {
                             pendingRestoreOrder = prefs.getInt("pos_" + bookId, -1);
                             pendingRestoreOffset = prefs.getInt("off_" + bookId, 0);
                             showReader(savedChapterIndex(b, -1));
+                            maybeWarnLocked(b);
                         }
                     });
                 } catch (final Exception e) {
@@ -2111,6 +2165,38 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    /**
+     * 番茄书里大量「锁定章」在网页接口只返回试读片段，看起来就像章节不全。
+     * 书一打开就说明白，并给一个换书源的入口，避免用户以为导入漏章。
+     */
+    private void maybeWarnLocked(final Api.Book b) {
+        if (b == null || b.chapters.isEmpty() || isWebImported(b.bookId)) return;
+        int locked = 0;
+        for (Api.Chapter c : b.chapters) {
+            if (c.locked) locked++;
+        }
+        if (locked < 5 || locked * 2 < b.chapters.size()) return;
+        if (prefs.getBoolean("locked_hint_" + b.bookId, false)) return;
+        prefs.edit().putBoolean("locked_hint_" + b.bookId, true).apply();
+
+        String extra = MobileApi.isReady()
+                ? "" : "\n\n本机签名现在不可用，锁定章只能拿到试读片段。";
+        new AlertDialog.Builder(this)
+                .setTitle("这本书大部分是付费章")
+                .setMessage("《" + b.bookName + "》共 " + b.chapters.size() + " 章，其中 "
+                        + locked + " 章是付费 / 锁定章。没购买时正文只有几十到一百多字的试读，"
+                        + "看起来就会像「章节不全」。" + extra
+                        + "\n\n可以换个书源搜同名书，一般能看全本。")
+                .setPositiveButton("换源找同名书", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        showFind(PAGE_LIST);
+                        startFindSearch(b.bookName);
+                    }
+                })
+                .setNegativeButton("知道了", null)
+                .show();
     }
 
     private Api.Book directoryWithCache(String bookId) throws Exception {
@@ -2227,23 +2313,33 @@ public class MainActivity extends Activity {
 
     /** 解析链接：番茄链接直接打开，其它站点抓目录和全文存成本机书。 */
     private void startLinkImport(final String raw) {
-        String link = firstUrl(raw);
-        if (link == null) {
-            // 允许粘贴不带 http:// 的网址
-            String t = raw == null ? "" : raw.trim();
-            if (t.matches("(?i)^(www\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+(/\\S*)?$")) {
-                link = t;
-            }
-        }
+        String link = normalizeLink(raw);
         if (link == null) {
             toast("没找到链接，请粘贴以 http 开头的网址");
             return;
         }
         if (runningImportCount() >= MAX_PARALLEL_IMPORT) {
-            toast("同时最多导入 " + MAX_PARALLEL_IMPORT + " 本，等有任务结束再试");
+            // 并发名额满了就排队，等前面的任务结束自动开始
+            enqueueLinkImport(link);
             return;
         }
-        final String url = link;
+        startLinkImportNow(link);
+    }
+
+    /** 把用户给的文字整理成链接（允许粘贴不带 http:// 的网址）。 */
+    private String normalizeLink(String raw) {
+        String link = firstUrl(raw);
+        if (link == null) {
+            String t = raw == null ? "" : raw.trim();
+            if (t.matches("(?i)^(www\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+(/\\S*)?$")) {
+                link = t;
+            }
+        }
+        return link;
+    }
+
+    /** 真正开始导一个链接；调用前已确认有并发名额。 */
+    private void startLinkImportNow(final String url) {
         importNotice = "";
         ensureNotifyPermission();
         toast("正在解析链接…");
@@ -2252,6 +2348,7 @@ public class MainActivity extends Activity {
         importPool.execute(new Runnable() {
             @Override public void run() {
                 boolean reserved = true;
+                ImportTask created = null;
                 try {
                     final WebImport.Source src = WebImport.resolve(url);
                     if (src.isFanqie()) {
@@ -2276,6 +2373,7 @@ public class MainActivity extends Activity {
                     rememberCover(bookId, src.coverUrl);
                     final ImportTask task = createImportTask(
                             bookId, bookName, "web", url);
+                    created = task;
                     // 任务已经建好，名额转交给任务本身
                     pendingImports.decrementAndGet();
                     reserved = false;
@@ -2299,7 +2397,9 @@ public class MainActivity extends Activity {
                     runWebImport(task, src, webBook.chapters);
                 } catch (final Exception e) {
                     final String msg = "导入失败：" + shortError(e);
-                    ui.post(new Runnable() {
+                    // 任务已经建好却没能开始抓：标记失败把名额还回去，排队的不至于卡死
+                    if (created != null) finishImportTask(created, "failed", msg);
+                    else ui.post(new Runnable() {
                         @Override public void run() {
                             toast(msg);
                         }
@@ -2513,6 +2613,7 @@ public class MainActivity extends Activity {
         final String bookName = task.title;
         final int total = chapters.size();
         int missStreak = 0;
+        int stalls = 0;
         for (int i = 0; i < total; i++) {
             if (task.cancelled) {
                 finishImportTask(task, "paused",
@@ -2565,13 +2666,49 @@ public class MainActivity extends Activity {
                 reportImportProgress(task, i + 1, total);
             }
             if (fetched) sleepQuietly(150);
-            // 连续抓不到多半是被站点临时拦截，先停下，过段时间重新导入会接着抓
+            // 连续抓不到多半是被站点临时拦截：拉长间隔接着抓，绝不整本停在中途
             if (missStreak >= 8) {
-                postImportFinished(task, total, false);
-                return;
+                missStreak = 0;
+                stalls++;
+                if (stalls > 8) {
+                    // 站点整体拒绝服务（连续几十章都拿不到）：先停，几分钟后自动继续，
+                    // 已经抓到的章节都在，剩下的下次接着抓
+                    pauseImportBySite(task, total);
+                    return;
+                }
+                sleepQuietly(Math.min(30000L, 2000L * stalls));
             }
         }
-        postImportFinished(task, total, true);
+
+        // 第二遍：把这一轮漏掉的章节再补一次，站点偶发拦截不该变成永久缺章
+        if (!task.cancelled && !task.failedOrders.isEmpty()) {
+            List<Integer> retry = new ArrayList<>(task.failedOrders);
+            for (int order : retry) {
+                if (task.cancelled) break;
+                if (readChapterCache(bookId, order) != null) {
+                    task.failedOrders.remove(order);
+                    continue;
+                }
+                int idx = order - 1;
+                if (idx < 0 || idx >= src.chapters.size()) continue;
+                try {
+                    String text = fetchImportText(bookId, src.chapters.get(idx).url);
+                    if (text != null && !text.isEmpty()) {
+                        Api.Content c = new Api.Content();
+                        c.title = chapters.get(idx).title;
+                        c.text = text;
+                        c.wordNumber = text.length();
+                        c.trial = false;
+                        writeChapterCache(bookId, order, c);
+                        memCache.put(bookId + ":" + order, c);
+                        task.failedOrders.remove(order);
+                    }
+                } catch (Exception ignored) {
+                }
+                sleepQuietly(200);
+            }
+        }
+        postImportFinished(task, total, task.failedOrders.isEmpty());
     }
 
     /** 导入收尾统一回主线程，避免在后台线程改界面。 */
@@ -2589,9 +2726,16 @@ public class MainActivity extends Activity {
         final boolean done = completed && saved >= total;
         final String msg = done
                 ? "已导入《" + bookName + "》共 " + total + " 章"
-                : "导入中断：《" + bookName + "》已存 " + saved + "/" + total
-                        + " 章，可在「信息」里继续";
+                : "导入未完成：《" + bookName + "》已存 " + saved + "/" + total
+                        + " 章，缺 " + Math.max(0, total - saved) + " 章，可在「信息」里补抓";
         finishImportTask(task, done ? "done" : "paused", msg);
+        if (done) {
+            // 抓完了就把自动重试的计数清掉，下次有新章节还能再来
+            prefs.edit().remove("autoresume_" + bookId).apply();
+        } else if (!task.cancelled) {
+            // 还缺章：过几分钟自动接着抓，不用用户自己去点
+            scheduleAutoResume(bookId);
+        }
     }
 
     /** 从本机保存的网页导入记录里恢复目录和章节地址。 */
@@ -2621,10 +2765,18 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 网页导入没抓完（比如中途退了 App），从书架点「更新」继续接着抓。 */
+    /** 网页导入没抓完（比如中途退了 App），接着抓剩下的。 */
     private void resumeWebImport(final String bookId, final String bookName) {
+        resumeWebImport(bookId, bookName, false);
+    }
+
+    /**
+     * @param quiet true = 自动续传，不弹提示，避免每次回书架都打扰
+     */
+    private void resumeWebImport(final String bookId, final String bookName,
+                                 final boolean quiet) {
         ensureNotifyPermission();
-        toast("正在继续导入…");
+        if (!quiet) toast("正在继续导入…");
         importPool.execute(new Runnable() {
             @Override public void run() {
                 try {
@@ -2641,7 +2793,7 @@ public class MainActivity extends Activity {
                     ui.post(new Runnable() {
                         @Override public void run() {
                             if (page == PAGE_INFO) refreshInfoTasks();
-                            toast("继续导入《" + bookName + "》，进度见「信息」");
+                            if (!quiet) toast("继续导入《" + bookName + "》，进度见「信息」");
                         }
                     });
                     reportImportProgress(task, task.done, total);
@@ -2649,12 +2801,67 @@ public class MainActivity extends Activity {
                 } catch (final Exception e) {
                     ui.post(new Runnable() {
                         @Override public void run() {
-                            toast("继续导入失败：" + shortError(e));
+                            if (!quiet) toast("继续导入失败：" + shortError(e));
                         }
                     });
                 }
             }
         });
+    }
+
+    /** 站点限流整本停一下：把进度写清楚，几分钟后自动接着抓。 */
+    private void pauseImportBySite(final ImportTask task, final int total) {
+        final int saved = cachedChapterCount(task.bookId);
+        finishImportTask(task, "paused", "站点临时限流：《" + task.title + "》已存 "
+                + saved + "/" + total + " 章，稍后自动继续");
+        scheduleAutoResume(task.bookId);
+    }
+
+    /**
+     * 自动续传：导入没跑完（限流、进程被杀、切后台）时，过几分钟自己接着抓，
+     * 不需要用户再去点「继续导入」。同一本书最多自动重试 3 次，避免站点恢复不了时反复撞。
+     */
+    private void scheduleAutoResume(final String bookId) {
+        if (bookId == null || bookId.isEmpty()) return;
+        int tried = prefs.getInt("autoresume_" + bookId, 0);
+        if (tried >= 3) return;
+        prefs.edit().putInt("autoresume_" + bookId, tried + 1).apply();
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (isFinishing()) return;
+                ImportTask t = findImportTask(bookId);
+                if (t == null || t.isRunning() || t.userStopped) return;
+                if (isImported(bookId)) return;
+                if (t.total > 0 && cachedChapterCount(bookId) >= t.total) return;
+                if (runningImportCount() >= MAX_PARALLEL_IMPORT) {
+                    // 名额满了，等一会儿再来
+                    ui.postDelayed(this, 60 * 1000L);
+                    return;
+                }
+                if (!isWebImported(bookId)) return;
+                resumeWebImport(bookId, t.title, true);
+            }
+        }, 5 * 60 * 1000L);
+    }
+
+    /** 打开 App / 回到书架时，把上次没抓完的网页导入自动接上（用户主动停的不算）。 */
+    private void autoResumeImports() {
+        if (resumeChecked) return;
+        resumeChecked = true;
+        List<String[]> todo = new ArrayList<>();
+        synchronized (importTasks) {
+            for (ImportTask t : importTasks) {
+                if (t.userStopped || t.isRunning()) continue;
+                if (!"web".equals(t.kind)) continue;
+                if (t.total > 0 && cachedChapterCount(t.bookId) >= t.total) continue;
+                if (isImported(t.bookId) || !isWebImported(t.bookId)) continue;
+                todo.add(new String[]{t.bookId, t.title});
+            }
+        }
+        for (String[] item : todo) {
+            if (runningImportCount() >= MAX_PARALLEL_IMPORT) break;
+            resumeWebImport(item[0], item[1], true);
+        }
     }
 
     @Override
@@ -2690,6 +2897,77 @@ public class MainActivity extends Activity {
     /** 正在解析链接、还没建任务的导入（也算占一个名额）。 */
     private static final java.util.concurrent.atomic.AtomicInteger pendingImports =
             new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /** 链接最多能排多少个：超额提交先排队，前面的导完自动开始，不再直接报错。 */
+    private static final int MAX_QUEUED_IMPORTS = 20;
+
+    /** 排队的链接（先进先出）。 */
+    private final List<String> linkImportQueue = new ArrayList<>();
+
+    /** 链接先排队，等前面任务腾出名额自动开始。 */
+    private void enqueueLinkImport(String url) {
+        int position;
+        synchronized (linkImportQueue) {
+            int idx = linkImportQueue.indexOf(url);
+            if (idx >= 0) {
+                toast("这个链接已经在排队（第 " + (idx + 1) + " 位），导完会自动开始");
+                return;
+            }
+            if (linkImportQueue.size() >= MAX_QUEUED_IMPORTS) {
+                toast("排队的书太多了（最多 " + MAX_QUEUED_IMPORTS + " 个），等导完再添加");
+                return;
+            }
+            linkImportQueue.add(url);
+            position = linkImportQueue.size();
+        }
+        persistLinkQueue();
+        toast("已排队（第 " + position + " 位）：前面的导完会自动开始");
+    }
+
+    /** 有空位就把排队里的链接放出来接着导。 */
+    private void pumpLinkImportQueue() {
+        for (int guard = 0; guard < MAX_QUEUED_IMPORTS; guard++) {
+            String next;
+            synchronized (linkImportQueue) {
+                if (linkImportQueue.isEmpty()) return;
+                if (runningImportCount() >= MAX_PARALLEL_IMPORT) return;
+                next = linkImportQueue.remove(0);
+            }
+            persistLinkQueue();
+            startLinkImportNow(next);
+        }
+    }
+
+    /** 排队表写盘：App 被杀掉后还能接着导。 */
+    private void persistLinkQueue() {
+        if (prefs == null) return;
+        try {
+            JSONArray arr = new JSONArray();
+            synchronized (linkImportQueue) {
+                for (String u : linkImportQueue) arr.put(u);
+            }
+            prefs.edit().putString("link_queue", arr.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 启动时把上次没导完的排队链接读回来。 */
+    private void restoreLinkQueue() {
+        if (prefs == null) return;
+        String raw = prefs.getString("link_queue", "");
+        if (raw == null || raw.isEmpty()) return;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            synchronized (linkImportQueue) {
+                linkImportQueue.clear();
+                for (int i = 0; i < arr.length(); i++) {
+                    String u = arr.optString(i, "");
+                    if (!u.isEmpty()) linkImportQueue.add(u);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
     /** 正在跑的导入任务数（含还在解析链接的）。 */
     private int runningImportCount() {
@@ -2740,6 +3018,7 @@ public class MainActivity extends Activity {
         if (url != null && !url.isEmpty()) t.url = url;
         t.state = "running";
         t.cancelled = false;
+        t.userStopped = false;
         persistImportTasks();
         ensureNotifyPermission();
         try {
@@ -2764,6 +3043,7 @@ public class MainActivity extends Activity {
                     o.put("done", t.done);
                     o.put("total", t.total);
                     o.put("url", t.url);
+                    o.put("stopped", t.userStopped);
                     JSONArray fs = new JSONArray();
                     for (Integer order : t.failedOrders) fs.put(order);
                     o.put("failed", fs);
@@ -2802,6 +3082,7 @@ public class MainActivity extends Activity {
                         }
                     }
                     if (t.bookId.isEmpty()) continue;
+                    t.userStopped = o.optBoolean("stopped", false);
                     // 进程重启后线程已经没了，running 一律降级为 paused
                     if ("running".equals(t.state)) t.state = "paused";
                     // 进度以磁盘上的实际缓存为准
@@ -2838,6 +3119,8 @@ public class MainActivity extends Activity {
                 if (appVisible && !isFinishing()) toast(message);
                 else ImportService.notifyDone(MainActivity.this, message);
                 updateImportNotification();
+                // 名额空出来了：排队等着的链接接着导
+                pumpLinkImportQueue();
             }
         });
     }
@@ -2865,6 +3148,17 @@ public class MainActivity extends Activity {
         ui.post(new Runnable() {
             @Override public void run() {
                 if (page == PAGE_INFO) refreshInfoTasks();
+                // 书架上的「导入中 · 已存 x/y 章」也跟着走，别让人以为卡住了
+                if (page == PAGE_HOME && shelfAdapter != null
+                        && System.currentTimeMillis() - lastShelfImportRefresh > 2000) {
+                    lastShelfImportRefresh = System.currentTimeMillis();
+                    for (int i = 0; i < shelfBooks.size(); i++) {
+                        if (shelfBooks.get(i).bookId.equals(task.bookId)) {
+                            shelfBooks.get(i).local = done;
+                        }
+                    }
+                    shelfAdapter.notifyDataSetChanged();
+                }
             }
         });
     }
@@ -3057,31 +3351,19 @@ public class MainActivity extends Activity {
             }
         });
 
-        if (isWebImported(b.bookId)) {
-            if (isImported(b.bookId)) {
-                downloadBtn.setText("已导入");
-            } else if (isImportingBook(b.bookId)) {
-                downloadBtn.setText("导入中");
-            } else {
-                downloadBtn.setText("继续导入");
-            }
-        } else if (isImported(b.bookId)) {
-            downloadBtn.setText("已导入");
-        } else {
-            downloadBtn.setText(cachedChapterCount(b.bookId) > 0 ? "更新" : "下载");
-        }
+        dlText = findViewById(R.id.tv_dl);
+        this.downloadBtn = downloadBtn;
+        // 目录页只提供「下载」（把整本缺的章节补齐），不再区分「更新」
+        refreshDownloadButton();
         downloadBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleDownload(); }
         });
-
-        dlText = findViewById(R.id.tv_dl);
-        this.downloadBtn = downloadBtn;
         restoreDownloadUi();
 
         if (pendingDownloadBookId.equals(b.bookId)) {
             pendingDownloadBookId = "";
             if (!downloadingBooks.isEmpty()) {
-                toast("还有一本书正在下载，完成后再点「更新」");
+                toast("还有一本书正在下载，完成后再点「下载」");
             } else {
                 startDownload(b);
             }
@@ -3125,6 +3407,22 @@ public class MainActivity extends Activity {
         return target;
     }
 
+    /** 目录页右上角按钮：下载 / 停止 / 已导入 —— 不再出现「更新」。 */
+    private void refreshDownloadButton() {
+        if (downloadBtn == null || book == null) return;
+        String bookId = book.bookId;
+        if (downloadingBooks.contains(bookId)) {
+            downloadBtn.setText("停止");
+            return;
+        }
+        if (isWebImported(bookId)) {
+            downloadBtn.setText(isImported(bookId) ? "已导入"
+                    : (isImportingBook(bookId) ? "导入中" : "继续导入"));
+            return;
+        }
+        downloadBtn.setText(isImported(bookId) ? "已导入" : "下载");
+    }
+
     private void updateChapterCount(TextView count, Api.Book b) {
         if (count == null) return;
         String extra = "";
@@ -3141,6 +3439,14 @@ public class MainActivity extends Activity {
         } else {
             int local = cachedChapterCount(b.bookId);
             if (local > 0) extra = " · 本机 " + local + " 章";
+        }
+        // 番茄锁定章要购买才能看全文，标出来省得误以为缺章
+        int locked = 0;
+        for (Api.Chapter c : b.chapters) {
+            if (c.locked) locked++;
+        }
+        if (!isWebImported(b.bookId) && locked > 0) {
+            extra += " · 付费/锁定 " + locked;
         }
         count.setText("共 " + b.chapters.size() + " 章" + extra);
     }
@@ -5665,8 +5971,8 @@ public class MainActivity extends Activity {
             TextView progress = view.findViewById(R.id.tv_shelf_progress);
             TextView local = view.findViewById(R.id.tv_shelf_local);
             TextView del = view.findViewById(R.id.btn_shelf_delete);
-            TextView update = view.findViewById(R.id.btn_shelf_update);
             TextView rename = view.findViewById(R.id.btn_shelf_rename);
+            TextView export = view.findViewById(R.id.btn_shelf_export);
             TextView newHint = view.findViewById(R.id.tv_shelf_new);
             View content = view.findViewById(R.id.shelf_content);
             View coverBox = view.findViewById(R.id.shelf_cover_box);
@@ -5699,15 +6005,19 @@ public class MainActivity extends Activity {
             if (isWebImported(s.bookId) && !isImported(s.bookId)) {
                 ImportTask it = findImportTask(s.bookId);
                 boolean running = it != null && it.isRunning();
+                int total = it == null ? 0 : it.total;
+                String left = total > 0
+                        ? "已存 " + s.local + "/" + total + " 章"
+                        : (s.local > 0 ? "本机已存 " + s.local + " 章" : "还没抓到章节");
                 local.setText(running
-                        ? (s.local > 0 ? "后台导入中 · 本机 " + s.local + " 章" : "后台导入中…")
-                        : (s.local > 0 ? "本机已存 " + s.local + " 章 · 未导完" : "未导完，点更新继续"));
+                        ? "导入中 · " + left
+                        : left + " · 未导完，下拉刷新继续");
             } else if (isLocalBook(s.bookId) || s.local == -2) {
                 local.setText("已导入全本");
             } else if (s.local > 0) {
-                local.setText("本机已存 " + s.local + " 章全文");
+                local.setText("在线读 · 本机缓存 " + s.local + " 章");
             } else if (s.local == 0) {
-                local.setText("本机未缓存正文，点开可在线读");
+                local.setText("未下载，点开在线读（下拉可更新）");
             } else {
                 local.setText("正在统计本机缓存…");
             }
@@ -5721,13 +6031,7 @@ public class MainActivity extends Activity {
             // 否则隐藏的操作按钮会抢走滑动事件。
             del.setClickable(false);
             rename.setClickable(false);
-            update.setClickable(false);
-            if (isImported(s.bookId)
-                    || (isLocalBook(s.bookId) && !isWebImported(s.bookId))) {
-                update.setVisibility(View.GONE);
-            } else {
-                update.setVisibility(View.VISIBLE);
-            }
+            export.setClickable(false);
             return view;
         }
     }
@@ -5824,6 +6128,9 @@ public class MainActivity extends Activity {
                     }
                 }
 
+                // 全是已存的完整正文：不用再跑网络，直接收尾
+                final boolean allCached = freePending.isEmpty() && lockedPending.isEmpty();
+
                 // 免费章走网页接口，逐章取
                 for (Api.Chapter ch : freePending) {
                     if (downloadCancelled.contains(bookId)) break;
@@ -5860,7 +6167,18 @@ public class MainActivity extends Activity {
                 // 锁定章走本机签名，按 30 章一批（服务端每批只返回前 30 章内容）
                 // 批量里没拿到的章节要单独重试，否则会永久缺章
                 final List<Integer> missingOrders = new ArrayList<>();
-                for (int start = 0; start < lockedPending.size()
+                // 签名没加载成功（x86 模拟器、.so 缺失）时锁定章必然失败，
+                // 先记成缺章，别对几百章白跑几百次注定失败的请求
+                final boolean canSign = MobileApi.isReady();
+                if (!canSign && !lockedPending.isEmpty()) {
+                    for (Api.Chapter ch : lockedPending) {
+                        dlTask.failedOrders.add(ch.order);
+                        fail++;
+                    }
+                    if (firstFail.isEmpty()) firstFail = "本机签名不可用，锁定章取不到";
+                    postDownloadProgress(bookId, total, ok, fail);
+                }
+                for (int start = 0; canSign && start < lockedPending.size()
                         && !downloadCancelled.contains(bookId); start += 30) {
                     int end = Math.min(start + 30, lockedPending.size());
                     List<Api.Chapter> chunk = lockedPending.subList(start, end);
@@ -5880,6 +6198,15 @@ public class MainActivity extends Activity {
                     }
                     for (Api.Chapter ch : chunk) {
                         Api.Content c = batch == null ? null : batch.contents.get(ch.itemId);
+                        // 只拿到试读片段不算成功：先缓存让用户能看，但留在补抓队列里
+                        if (c != null && c.trial) {
+                            writeChapterCache(bookId, ch.order, c);
+                            memCache.put(bookId + ":" + ch.order, c);
+                            missingOrders.add(ch.order);
+                            dlTask.failedOrders.add(ch.order);
+                            if (firstFail.isEmpty()) firstFail = "第" + ch.order + " 章 只拿到试读";
+                            continue;
+                        }
                         if (c == null || c.text == null || c.text.isEmpty()) {
                             // 记录下来，等批量跑完单独重试
                             missingOrders.add(ch.order);
@@ -5914,7 +6241,11 @@ public class MainActivity extends Activity {
                         } catch (Exception ignored) {
                         }
                     }
-                    if (c != null && c.text != null && !c.text.isEmpty()) {
+                    if (c != null && c.trial) {
+                        // 试读先存下来当兜底，章节本身仍算缺，留在队列里
+                        writeChapterCache(bookId, ch.order, c);
+                    }
+                    if (c != null && c.text != null && !c.text.isEmpty() && !c.trial) {
                         writeChapterCache(bookId, ch.order, c);
                         memCache.put(bookId + ":" + ch.order, c);
                         dlTask.failedOrders.remove(ch.order);
@@ -5958,17 +6289,21 @@ public class MainActivity extends Activity {
                             if (page == PAGE_LIST) {
                                 TextView count = findViewById(R.id.tv_count);
                                 if (count != null) updateChapterCount(count, book);
+                                refreshDownloadButton();
                             }
-                            if (downloadBtn != null) downloadBtn.setText("更新");
                         }
                         if (page == PAGE_INFO) refreshInfoTasks();
                         if (dlText != null) {
-                            dlText.setText((cancelled ? "已停止 · " : "下载完成 · ")
-                                    + "成功 " + okF + " 章，失败 " + failF + " 章"
-                                    + (failHint.isEmpty() ? "" : " · " + failHint));
+                            dlText.setText(cancelled ? ("已停止 · 本机已有 " + okF + " 章")
+                                    : (allCached
+                                    ? "全本已下载 · 共 " + total + " 章"
+                                    : "下载完成 · 成功 " + okF + " 章，失败 " + failF + " 章"
+                                    + (failHint.isEmpty() ? "" : " · " + failHint)));
                         }
-                        toast((cancelled ? "已停止下载" : "下载完成")
-                                + "：成功 " + okF + " 章，失败 " + failF + " 章");
+                        toast(cancelled ? "已停止下载"
+                                : (allCached ? "全本已下载，无需重复下"
+                                : (failF == 0 ? "下载完成：共 " + okF + " 章"
+                                : "下载完成：成功 " + okF + " 章，失败 " + failF + " 章")));
                     }
                 });
             }
@@ -6018,6 +6353,294 @@ public class MainActivity extends Activity {
         m = m.replaceAll("(?i)\\s*\\(port\\s*\\d+\\)", "");
         m = m.replaceAll("[a-z0-9-]+\\.[a-z0-9.-]+/\\d+(\\.\\d+){1,3}", "服务器");
         return m.length() > 60 ? m.substring(0, 60) : m;
+    }
+
+    // ---------------------------------------------------------------- 导出 TXT
+
+    private static final int REQ_EXPORT_STORAGE = 1003;
+    private volatile boolean exporting;
+    private AlertDialog exportDialog;
+    private List<ShelfBook> pendingExportBooks;
+
+    /** 某本已缓存章节的顺序号（目录缺失时兜底）。 */
+    private List<Integer> cachedOrders(String bookId) {
+        List<Integer> out = new ArrayList<>();
+        String[] names = new File(getCacheDir(), "ch_" + bookId).list();
+        if (names == null) return out;
+        for (String n : names) {
+            if (!n.endsWith(".json")) continue;
+            try {
+                out.add(Integer.parseInt(n.substring(0, n.length() - 5)));
+            } catch (Exception ignored) {
+            }
+        }
+        Collections.sort(out);
+        return out;
+    }
+
+    /** 书架左滑「导出」：确认后把这本书拼成一个 txt。 */
+    private void exportBookTxt(final ShelfBook s) {
+        if (exporting) {
+            toast("正在导出，请稍候");
+            return;
+        }
+        final String name = shelfDisplayName(s);
+        Api.Book dir = loadDirectory(s.bookId);
+        int total = dir != null ? dir.chapters.size() : cachedOrders(s.bookId).size();
+        int have = cachedChapterCount(s.bookId);
+        if (have <= 0) {
+            toast("《" + name + "》本机还没有正文，先「下载」或等导入完成再导出");
+            return;
+        }
+        StringBuilder msg = new StringBuilder();
+        msg.append("共 ").append(total).append(" 章，本机已存 ").append(have).append(" 章");
+        if (have < total) {
+            msg.append("，缺的 ").append(total - have).append(" 章不会写进文件");
+        }
+        msg.append("。\n\n导出到「下载/" ).append(TxtExport.FOLDER).append("」文件夹。");
+        new AlertDialog.Builder(this)
+                .setTitle("导出《" + name + "》为 TXT")
+                .setMessage(msg.toString())
+                .setNegativeButton("取消", null)
+                .setPositiveButton("导出", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        List<ShelfBook> one = new ArrayList<>();
+                        one.add(s);
+                        startExport(one);
+                    }
+                })
+                .show();
+    }
+
+    /** 设置页「导出书架」：每本书各一个 txt。 */
+    private void exportShelfTxt() {
+        if (exporting) {
+            toast("正在导出，请稍候");
+            return;
+        }
+        List<ShelfBook> list = loadShelf();
+        if (list.isEmpty()) {
+            toast("书架是空的");
+            return;
+        }
+        List<ShelfBook> ready = new ArrayList<>();
+        int empty = 0;
+        for (ShelfBook s : list) {
+            if (cachedChapterCount(s.bookId) > 0) ready.add(s);
+            else empty++;
+        }
+        if (ready.isEmpty()) {
+            toast("书架上的书还没有下载正文，先下载或导入再导出");
+            return;
+        }
+        StringBuilder msg = new StringBuilder();
+        msg.append("把 ").append(ready.size()).append(" 本书各导出一个 txt，放到「下载/")
+                .append(TxtExport.FOLDER).append("」文件夹。");
+        if (empty > 0) {
+            msg.append("\n另有 ").append(empty).append(" 本本机没有正文，会自动跳过。");
+        }
+        final List<ShelfBook> target = ready;
+        new AlertDialog.Builder(this)
+                .setTitle("导出书架为 TXT")
+                .setMessage(msg.toString())
+                .setNegativeButton("取消", null)
+                .setPositiveButton("开始导出", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        startExport(target);
+                    }
+                })
+                .show();
+    }
+
+    private void startExport(final List<ShelfBook> books) {
+        if (exporting || books == null || books.isEmpty()) return;
+        // Android 10 以前写公共下载目录要存储权限
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingExportBooks = books;
+            requestPermissions(
+                    new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                    REQ_EXPORT_STORAGE);
+            return;
+        }
+        exporting = true;
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(books.size() == 1 ? "正在导出" : "正在导出书架")
+                .setMessage("准备中…")
+                .setCancelable(false)
+                .create();
+        exportDialog = dlg;
+        dlg.show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                List<String> used = new ArrayList<>();
+                int okBooks = 0, failed = 0, chapters = 0, missing = 0, trial = 0;
+                StringBuilder failList = new StringBuilder();
+                for (int i = 0; i < books.size(); i++) {
+                    ShelfBook s = books.get(i);
+                    String name = shelfDisplayName(s);
+                    if (name == null || name.trim().isEmpty()) name = s.bookId;
+                    String fileName = TxtExport.uniqueName(TxtExport.fileName(name), used);
+                    setExportMessage("正在导出《" + name + "》…（" + (i + 1) + "/" + books.size() + "）");
+                    try {
+                        ExportStat st = exportOneBook(s.bookId, name, fileName);
+                        used.add(st.fileName);
+                        if (st.chapters > 0) {
+                            okBooks++;
+                            chapters += st.chapters;
+                            missing += st.missing;
+                            trial += st.trial;
+                        } else {
+                            failed++;
+                            if (failList.length() < 200) {
+                                failList.append(name).append("：没有可导出的正文\n");
+                            }
+                        }
+                    } catch (Exception e) {
+                        failed++;
+                        if (failList.length() < 200) {
+                            failList.append(name).append("：")
+                                    .append(e.getMessage() == null ? "导出失败" : e.getMessage())
+                                    .append("\n");
+                        }
+                    }
+                }
+                final int fOk = okBooks, fFail = failed, fCh = chapters, fMiss = missing;
+                final int fTrial = trial;
+                final String fFails = failList.toString();
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        exporting = false;
+                        if (exportDialog != null) {
+                            exportDialog.dismiss();
+                            exportDialog = null;
+                        }
+                        if (isFinishing()) return;
+                        StringBuilder sb = new StringBuilder();
+                        if (fOk > 0) {
+                            sb.append(fOk == 1 ? "已导出 1 本" : "已导出 " + fOk + " 本")
+                                    .append("，共 ").append(fCh).append(" 章");
+                            if (fMiss > 0) sb.append("，缺 ").append(fMiss).append(" 章");
+                            if (fTrial > 0) sb.append("，其中 ").append(fTrial).append(" 章只有试读");
+                            sb.append("。\n\n文件在「下载/").append(TxtExport.FOLDER)
+                                    .append("」文件夹，可用文件管理器或数据线拷出来。");
+                        }
+                        if (fFail > 0) {
+                            if (sb.length() > 0) sb.append("\n\n");
+                            sb.append(fFail).append(" 本没有导出：\n").append(fFails.trim());
+                        }
+                        if (sb.length() == 0) sb.append("没有可导出的内容。");
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle(fOk > 0 ? "导出完成" : "导出失败")
+                                .setMessage(sb.toString())
+                                .setPositiveButton("好", null)
+                                .show();
+                    }
+                });
+            }
+        }, "export-txt").start();
+    }
+
+    private void setExportMessage(final String msg) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (exportDialog != null && exportDialog.isShowing()) {
+                    exportDialog.setMessage(msg);
+                }
+            }
+        });
+    }
+
+    private static class ExportStat {
+        int chapters;
+        int missing;
+        int trial;
+        String fileName = "";
+    }
+
+    /** 把一本书按目录顺序拼成 txt。只写本机已缓存的章节，缺的计数返回。 */
+    private ExportStat exportOneBook(String bookId, String bookName, String fileName)
+            throws Exception {
+        Api.Book dir = loadDirectory(bookId);
+        List<Integer> orders = new ArrayList<>();
+        List<String> titles = new ArrayList<>();
+        if (dir != null && !dir.chapters.isEmpty()) {
+            for (Api.Chapter ch : dir.chapters) {
+                orders.add(ch.order);
+                titles.add(ch.title == null ? "" : ch.title);
+            }
+        } else {
+            for (Integer order : cachedOrders(bookId)) {
+                orders.add(order);
+                titles.add("");
+            }
+        }
+        if (orders.isEmpty()) throw new Exception("没有章节");
+
+        ExportStat st = new ExportStat();
+        st.fileName = fileName;
+        TxtExport.Target out = TxtExport.open(this, fileName);
+        Writer w = out.writer;
+        try {
+            w.write(bookName + "\r\n");
+            w.write("共 " + orders.size() + " 章\r\n");
+            w.write("导出于 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                    .format(new Date()) + "\r\n");
+            w.write("==============================\r\n\r\n");
+            for (int i = 0; i < orders.size(); i++) {
+                int order = orders.get(i);
+                Api.Content c = readChapterCache(bookId, order);
+                if (c == null || c.text == null || c.text.trim().isEmpty()) {
+                    st.missing++;
+                    continue;
+                }
+                String title = c.title == null ? "" : c.title.trim();
+                if (title.isEmpty()) title = titles.get(i) == null ? "" : titles.get(i).trim();
+                if (title.isEmpty()) title = "第" + order + "章";
+                String body = c.text.replace("\r\n", "\n").replace('\r', '\n');
+                // 有的源把标题也塞在正文开头，重复的话去掉
+                if (body.startsWith(title)) {
+                    body = body.substring(title.length()).replaceFirst("^[\\s：:·\\-]+", "");
+                }
+                w.write(title + "\r\n\r\n");
+                w.write(body.trim().replace("\n", "\r\n") + "\r\n\r\n");
+                if (c.trial) {
+                    w.write("（本章只有试读片段，非全文）\r\n\r\n");
+                    st.trial++;
+                }
+                st.chapters++;
+                if ((i & 15) == 0) {
+                    setExportMessage("《" + bookName + "》" + (i + 1) + "/" + orders.size() + " 章");
+                }
+            }
+            if (st.missing > 0) {
+                w.write("\r\n（全书共 " + orders.size() + " 章，本文件只含已下载的 "
+                        + st.chapters + " 章，另有 " + st.missing + " 章未下载）\r\n");
+            }
+        } catch (Exception e) {
+            out.abort();
+            throw e;
+        }
+        out.finish();
+        return st;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        if (requestCode == REQ_EXPORT_STORAGE) {
+            boolean granted = results.length > 0
+                    && results[0] == PackageManager.PERMISSION_GRANTED;
+            List<ShelfBook> pending = pendingExportBooks;
+            pendingExportBooks = null;
+            if (granted && pending != null) {
+                startExport(pending);
+            } else if (!granted) {
+                toast("没有存储权限，无法写入下载目录");
+            }
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, results);
     }
 
     // ---------------------------------------------------------------- 缓存

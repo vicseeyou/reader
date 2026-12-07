@@ -1015,12 +1015,40 @@ public final class MobileApi {
         }
         if (text.isEmpty()) throw new IOException("解密后的正文为空");
 
+        // 服务端偶尔把锁定章降级成试读（正文只剩一百来字）。这种必须认出来：
+        // 当成完整正文写进缓存的话，就再也不会重取了，看起来就是「抓不全」。
+        int expected = entryWordNumber(entry);
+        boolean trial = expected > 0
+                ? text.length() < expected * 0.9
+                // 没有标称字数时按长度兜底：正常章节不会短到 300 字
+                : text.length() < 300;
+
         Api.Content c = new Api.Content();
         c.title = title;
         c.text = text;
-        c.wordNumber = text.length();
-        c.trial = false;
+        c.wordNumber = expected > 0 ? expected : text.length();
+        c.trial = trial;
         return c;
+    }
+
+    /** batch_full 的每条正文里可能带标称字数，字段名各版本不一致，挨个试。 */
+    private static int entryWordNumber(JSONObject entry) {
+        for (String k : new String[]{"chapterWordNumber", "wordNumber", "chapter_word_number"}) {
+            String raw = entry.optString(k, "");
+            if (raw.isEmpty()) continue;
+            StringBuilder digits = new StringBuilder();
+            for (int i = 0; i < raw.length(); i++) {
+                char ch = raw.charAt(i);
+                if (ch >= '0' && ch <= '9') digits.append(ch);
+            }
+            if (digits.length() == 0 || digits.length() > 9) continue;
+            try {
+                int n = Integer.parseInt(digits.toString());
+                if (n > 0) return n;
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
     }
 
     // ------------------------------------------------------------ 工具

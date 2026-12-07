@@ -24,12 +24,12 @@
             android:textSize="13sp" />
 
         <TextView
-            android:id="@+id/btn_shelf_update"
+            android:id="@+id/btn_shelf_export"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="更新"
+            android:text="导出"
             android:textColor="@color/accent"
             android:textSize="13sp" />
 

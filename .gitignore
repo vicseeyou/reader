@@ -44,6 +44,8 @@ android/debug.keystore
 # ============ 编辑器 / 系统 ============
 .DS_Store
 Thumbs.db
+# 本项目的本地助手记录（不含源码）
+.workbuddy/
 .idea/
 .vscode/
 *.swp

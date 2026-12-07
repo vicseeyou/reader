@@ -91,8 +91,12 @@ public final class WebImport {
     /** 章节地址一般长这样：/b/46945/00f1c.html、/chapter/t3j/8165.html、/5/4343364 */
     private static final Pattern SITE_PATH = Pattern.compile(
             "(?i)/(?:[a-z]+/)?\\d+[\\w-]{3,}\\.s?html?$|/\\d+/\\d+(?:-\\d+)?/?$|/[a-z]+/[a-z0-9]+/\\d+");
+    /** 20zw 的正文：document.writeln(base64(...)) 或 document.write(base64(...))。 */
     private static final Pattern BASE64_WRITELN = Pattern.compile(
-            "document\\.writeln\\s*\\([^;]*?[\"']([A-Za-z0-9+/=]{16,})[\"']");
+            "document\\.write(?:ln)?\\s*\\([^;]*?[\"']([A-Za-z0-9+/=]{16,})[\"']");
+    /** 部分 20zw 章节不做 base64，直接把 <p> 放在 #booktxt 里。 */
+    private static final Pattern ZW_CONTENT_BOX = Pattern.compile(
+            "(?is)<div[^>]+id\\s*=\\s*[\"']?booktxt[\"']?[^>]*>(.*?)</div\\s*>");
 
     private WebImport() {
     }
@@ -267,13 +271,49 @@ public final class WebImport {
             if (!abs.contains(bookPath)) continue;
             if (!pages.contains(abs)) pages.add(abs);
         }
+        // 有些书的下拉框只列前 10 页，后面的目录页要顺着「下一页」接着找
+        String tailHtml = null;
+        String tailUrl = "";
+        for (int guard = 0; guard < 60; guard++) {
+            String current = pages.get(pages.size() - 1);
+            if (!current.equals(tailUrl)) {
+                try {
+                    tailHtml = fetch(current);
+                    tailUrl = current;
+                } catch (Exception e) {
+                    break;
+                }
+            }
+            String nextPage = null;
+            Matcher a = LINK_TAG.matcher(tailHtml);
+            while (a.find()) {
+                String text = HtmlText.toText(a.group(2)).trim();
+                if (!text.contains("下一页") && !text.contains("下页")) continue;
+                String href = attr(a.group(1), ATTR_HREF);
+                if (href.isEmpty() || href.startsWith("javascript") || href.startsWith("#")) {
+                    continue;
+                }
+                String abs = absolute(bookRoot, href);
+                if (!LIST_PAGE.matcher(abs).matches() || !abs.contains(bookPath)) continue;
+                nextPage = abs;
+                break;
+            }
+            if (nextPage == null || pages.contains(nextPage)) break;
+            pages.add(nextPage);
+        }
 
         List<String> seen = new ArrayList<>();
         parse20zwChapters(s, first, bookRoot, seen);
         for (int i = 1; i < pages.size(); i++) {
             try {
                 parse20zwChapters(s, fetch(pages.get(i)), bookRoot, seen);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                // 目录页偶发抓取失败会整页丢 100 章，隔一秒再补一次
+                try {
+                    sleepQuietly(1200);
+                    parse20zwChapters(s, fetch(pages.get(i)), bookRoot, seen);
+                } catch (Exception ignored) {
+                }
             }
         }
         if (s.chapters.isEmpty()) {
@@ -315,15 +355,27 @@ public final class WebImport {
         String pageUrl = url;
         StringBuilder all = new StringBuilder();
         List<String> seen = new ArrayList<>();
+        List<String> seenText = new ArrayList<>();
         for (int i = 0; i < 30; i++) {
             if (seen.contains(pageUrl)) break;
             seen.add(pageUrl);
             String html = fetch(pageUrl);
-            if (all.length() > 0) all.append('\n');
-            all.append(decode20zw(html));
+            String text = decode20zw(html);
+            // 少数书会把 _1 页指回正文开头，重复内容只留一份
+            if (!text.isEmpty() && !seenText.contains(text)) {
+                seenText.add(text);
+                if (all.length() > 0) all.append('\n');
+                all.append(text);
+            }
             String next = next20zwUrl(html, pageUrl);
             if (next == null) break;
-            if (!chapterKey(next).startsWith(key + "_")) break;
+            String nextKey = chapterKey(next);
+            // 只有仍是同一章的 _1、_2（或 -1）页才继续，否则就是翻到下一章了
+            if (!nextKey.equals(key)
+                    && !nextKey.startsWith(key + "_")
+                    && !nextKey.startsWith(key + "-")) {
+                break;
+            }
             pageUrl = next;
         }
         String clean = cleanBody(all.toString());
@@ -331,20 +383,35 @@ public final class WebImport {
         return clean;
     }
 
-    /** 正文 HTML 被 base64 后逐段 document.writeln 出来，先解码再转纯文本。 */
+    /**
+     * 20zw 正文有两种写法：
+     * 1. 正文 HTML 被 base64 后逐段 document.writeln 出来；
+     * 2. 长章节被拆页后，第一页直接是明文 &lt;p&gt;…&lt;/p&gt;（没有 base64）。
+     * 两种都要还原，否则这类章节会被当成「正文为空」直接丢掉。
+     */
     private static String decode20zw(String html) {
         Matcher m = BASE64_WRITELN.matcher(html);
         StringBuilder raw = new StringBuilder();
         while (m.find()) {
             try {
                 byte[] data = Base64.decode(m.group(1), Base64.DEFAULT);
-                if (raw.length() > 0) raw.append('\n');
-                raw.append(new String(data, StandardCharsets.UTF_8));
+                String seg = new String(data, StandardCharsets.UTF_8);
+                // 段落自带 <p>，直接拼接就是整章；纯文本段之间才补换行
+                if (raw.length() > 0 && seg.indexOf('<') < 0) raw.append('\n');
+                raw.append(seg);
             } catch (Exception ignored) {
             }
         }
-        if (raw.length() == 0) return "";
-        return HtmlText.toText(raw.toString());
+        if (raw.length() > 0) {
+            String text = HtmlText.toText(raw.toString());
+            if (!text.trim().isEmpty()) return text;
+        }
+        Matcher box = ZW_CONTENT_BOX.matcher(html);
+        while (box.find()) {
+            String text = HtmlText.toText(box.group(1));
+            if (!text.trim().isEmpty()) return text;
+        }
+        return "";
     }
 
     private static String next20zwUrl(String html, String base) {
