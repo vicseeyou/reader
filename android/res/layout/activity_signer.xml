@@ -17,9 +17,11 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:fontFamily="serif"
+            android:letterSpacing="0.04"
             android:text="签名"
             android:textColor="@color/ink"
-            android:textSize="24sp"
+            android:textSize="26sp"
             android:textStyle="bold" />
 
         <TextView
@@ -53,10 +55,10 @@
             android:layout_width="match_parent"
             android:layout_height="48dp"
             android:layout_marginTop="16dp"
-            android:background="@drawable/bg_accent"
+            android:background="@drawable/bg_primary"
             android:text="测试本地签名"
             android:textAllCaps="false"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/on_primary"
             android:textSize="15sp" />
 
         <Button
@@ -64,7 +66,7 @@
             android:layout_width="match_parent"
             android:layout_height="46dp"
             android:layout_marginTop="10dp"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_ghost"
             android:text="注册 / 刷新设备"
             android:textAllCaps="false"
             android:textColor="@color/ink"
@@ -93,7 +95,7 @@
             android:layout_width="match_parent"
             android:layout_height="46dp"
             android:layout_marginTop="28dp"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_ghost"
             android:text="返回"
             android:textAllCaps="false"
             android:textColor="@color/ink"

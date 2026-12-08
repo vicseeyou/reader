@@ -10,7 +10,7 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:paddingLeft="8dp"
-        android:paddingTop="10dp"
+        android:paddingTop="16dp"
         android:paddingRight="16dp"
         android:paddingBottom="8dp">
 
@@ -32,18 +32,21 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:fontFamily="serif"
+                android:letterSpacing="0.04"
                 android:text="导入任务"
                 android:textColor="@color/ink"
-                android:textSize="18sp"
+                android:textSize="21sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.03"
                 android:text="导入进度 · 停止 · 补抓缺章"
                 android:textColor="@color/muted"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -57,9 +60,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingLeft="20dp"
-            android:paddingTop="8dp"
-            android:paddingRight="20dp"
+            android:paddingLeft="14dp"
+            android:paddingTop="10dp"
+            android:paddingRight="14dp"
             android:paddingBottom="24dp">
 
             <TextView
@@ -84,6 +87,8 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
                 android:lineSpacingExtra="3dp"
+                android:paddingLeft="6dp"
+                android:paddingRight="6dp"
                 android:text="导入在后台进行，同时最多导入 3 本。\n导入的书会立刻出现在书架里，已经抓到的章节马上能读；\n抓取只是把剩下的章节慢慢补齐。\n点「停止」只停这一本，别的任务继续跑。\n点「×」只删除这条进度记录，书和已下载的章节都保留。"
                 android:textColor="@color/muted"
                 android:textSize="12sp" />

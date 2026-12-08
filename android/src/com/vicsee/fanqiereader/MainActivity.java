@@ -12,6 +12,7 @@ import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Outline;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -3498,12 +3499,24 @@ public class MainActivity extends Activity {
             Api.Chapter c = filtered.get(i);
             TextView title = view.findViewById(R.id.tv_title);
             TextView lock = view.findViewById(R.id.tv_lock);
+            View bar = view.findViewById(R.id.chapter_bar);
+            int idx = filteredIndex.get(i);
+            boolean current = idx == currentIndex;
+            view.setBackgroundColor(getResources().getColor(
+                    current ? R.color.accent_soft : R.color.paper));
             title.setText(c.title);
+            bar.setVisibility(current ? View.VISIBLE : View.INVISIBLE);
+            if (current) {
+                title.setTextColor(getResources().getColor(R.color.accent_deep));
+                title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            } else {
+                title.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+                title.setTextColor(getResources().getColor(
+                        c.locked ? R.color.muted : R.color.ink));
+            }
             if (c.locked) {
-                title.setTextColor(getResources().getColor(R.color.muted));
                 lock.setText("锁定");
             } else {
-                title.setTextColor(getResources().getColor(R.color.ink));
                 lock.setText("");
             }
             return view;
@@ -4618,8 +4631,9 @@ public class MainActivity extends Activity {
         chip.setTextSize(13);
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(14), 0, dp(14), 0);
-        chip.setBackgroundResource(on ? R.drawable.bg_accent : R.drawable.bg_soft);
-        chip.setTextColor(on ? 0xFFFFFFFF : getResources().getColor(R.color.ink));
+        chip.setBackgroundResource(on ? R.drawable.bg_pill_on : R.drawable.bg_pill);
+        chip.setTextColor(getResources().getColor(
+                on ? R.color.accent_deep : R.color.ink));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(height));
         lp.rightMargin = dp(8);
@@ -5244,7 +5258,13 @@ public class MainActivity extends Activity {
             v.setTextColor(fg);
         }
         View controls = root.findViewById(R.id.reader_controls);
-        if (controls != null) controls.setBackgroundColor(bg);
+        if (controls != null) {
+            GradientDrawable sheet = new GradientDrawable();
+            sheet.setColor(bg);
+            sheet.setCornerRadii(new float[]{
+                    dp(22), dp(22), dp(22), dp(22), 0, 0, 0, 0});
+            controls.setBackground(sheet);
+        }
 
         getWindow().setStatusBarColor(bg);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -5828,13 +5848,14 @@ public class MainActivity extends Activity {
     }
 
     private static final int[] COVER_BG = {
-            0xFFF3E0D5, 0xFFE5E9F2, 0xFFE7EFE1,
-            0xFFF5EBD3, 0xFFEDE3F2, 0xFFE0EFF0,
+            R.color.cover_bg_1, R.color.cover_bg_2, R.color.cover_bg_3,
+            R.color.cover_bg_4, R.color.cover_bg_5, R.color.cover_bg_6,
     };
 
-    private static int coverColor(String key) {
-        if (key == null) return COVER_BG[0];
-        return COVER_BG[Math.abs(key.hashCode()) % COVER_BG.length];
+    private int coverColor(String key) {
+        if (key == null) return getResources().getColor(COVER_BG[0]);
+        return getResources().getColor(
+                COVER_BG[Math.abs(key.hashCode()) % COVER_BG.length]);
     }
 
     /** 后台统计每本书的完整正文缓存，统计好一本刷新一次列表。 */
@@ -5983,7 +6004,10 @@ public class MainActivity extends Activity {
             String display = shelfDisplayName(s);
             name.setText("《" + display + "》");
             coverLetter.setText(coverLetter(display));
-            coverBox.setBackgroundColor(coverColor(s.bookId));
+            GradientDrawable coverBg = new GradientDrawable();
+            coverBg.setColor(coverColor(s.bookId));
+            coverBg.setCornerRadius(dp(5));
+            coverBox.setBackground(coverBg);
             cover.setImageDrawable(null);
             cover.setVisibility(View.GONE);
             CoverLoader.bind(MainActivity.this, s.bookId, s.coverUrl, cover);

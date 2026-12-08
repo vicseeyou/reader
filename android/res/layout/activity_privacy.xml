@@ -10,7 +10,7 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:paddingLeft="8dp"
-        android:paddingTop="10dp"
+        android:paddingTop="16dp"
         android:paddingRight="16dp"
         android:paddingBottom="8dp">
 
@@ -32,18 +32,21 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:fontFamily="serif"
+                android:letterSpacing="0.04"
                 android:text="隐私书架"
                 android:textColor="@color/ink"
-                android:textSize="18sp"
+                android:textSize="21sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tv_privacy_status"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.03"
                 android:textColor="@color/muted"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -51,9 +54,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingLeft="14dp"
-        android:paddingTop="6dp"
-        android:paddingRight="14dp"
+        android:paddingLeft="20dp"
+        android:paddingTop="10dp"
+        android:paddingRight="20dp"
         android:paddingBottom="8dp">
 
         <Button
@@ -61,10 +64,10 @@
             android:layout_width="0dp"
             android:layout_height="42dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_accent"
+            android:background="@drawable/bg_primary"
             android:text="加入书籍"
             android:textAllCaps="false"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/on_primary"
             android:textSize="14sp" />
 
         <Button
@@ -73,7 +76,7 @@
             android:layout_height="42dp"
             android:layout_marginLeft="8dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_ghost"
             android:text="设置密码"
             android:textAllCaps="false"
             android:textColor="@color/ink"
@@ -83,13 +86,13 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="16dp"
+        android:paddingLeft="22dp"
         android:paddingTop="2dp"
-        android:paddingRight="16dp"
+        android:paddingRight="22dp"
         android:paddingBottom="6dp"
         android:text="隐藏的书不会出现在书架；点书名可继续阅读。"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
 
     <TextView
         android:id="@+id/tv_privacy_empty"
@@ -107,6 +110,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:divider="@color/line"
-        android:dividerHeight="1dp" />
+        android:clipToPadding="false"
+        android:divider="@android:color/transparent"
+        android:dividerHeight="0dp"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="8dp" />
 </LinearLayout>

@@ -4,10 +4,10 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@color/paper"
-    android:paddingLeft="16dp"
-    android:paddingTop="14dp"
-    android:paddingRight="16dp"
+    android:letterSpacing="0.03"
+    android:paddingLeft="22dp"
+    android:paddingTop="16dp"
+    android:paddingRight="22dp"
     android:paddingBottom="6dp"
-    android:textColor="@color/ink"
-    android:textSize="15sp"
-    android:textStyle="bold" />
+    android:textColor="@color/muted"
+    android:textSize="12sp" />

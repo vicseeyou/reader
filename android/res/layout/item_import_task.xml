@@ -4,6 +4,7 @@
     android:layout_height="wrap_content"
     android:layout_marginBottom="12dp"
     android:background="@drawable/bg_soft"
+    android:elevation="1dp"
     android:orientation="vertical"
     android:paddingLeft="16dp"
     android:paddingTop="14dp"
@@ -37,8 +38,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
-                android:textColor="@color/accent"
-                android:textSize="12sp" />
+                android:textColor="@color/accent_deep"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <TextView
@@ -90,7 +91,7 @@
             android:layout_width="0dp"
             android:layout_height="36dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_pill"
             android:gravity="center"
             android:text="继续导入"
             android:textColor="@color/ink"
@@ -102,7 +103,7 @@
             android:layout_height="36dp"
             android:layout_marginLeft="8dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_pill"
             android:gravity="center"
             android:text="补抓缺章"
             android:textColor="@color/ink"

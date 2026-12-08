@@ -1,13 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="paper">#FAF7F2</color>
-    <color name="ink">#232323</color>
-    <color name="muted">#8A8A8A</color>
-    <color name="accent">#FF6B35</color>
-    <color name="line">#EEE9E1</color>
-    <color name="white">#FFFFFF</color>
-    <color name="select_pressed">#FFE9DE</color>
-    <color name="select_selected">#FFEFE6</color>
+    <!-- 墨金书香：暖米白纸感 + 墨色文字 + 香槟金点缀 -->
+    <color name="paper">#F6F2EA</color>
+    <color name="surface">#FFFCF6</color>
+    <color name="ink">#221F1A</color>
+    <color name="muted">#8B8274</color>
+    <color name="accent">#A07D46</color>
+    <color name="accent_deep">#86652F</color>
+    <color name="accent_soft">#F1E6D2</color>
+    <color name="line">#E6DDCD</color>
+    <color name="primary">#26221B</color>
+    <color name="on_primary">#FBF7EF</color>
+    <color name="white">#FFFCF6</color>
+    <color name="select_pressed">#EFE4D1</color>
+    <color name="select_selected">#F5EBD9</color>
+    <color name="cover_bg">#EDE3D2</color>
+    <color name="cover_ink">#6B5A40</color>
+    <color name="cover_bg_1">#EFE4D2</color>
+    <color name="cover_bg_2">#E8E2D6</color>
+    <color name="cover_bg_3">#E6EAD9</color>
+    <color name="cover_bg_4">#F2E7CE</color>
+    <color name="cover_bg_5">#E9E3EC</color>
+    <color name="cover_bg_6">#E2EAEA</color>
 
     <!-- 阅读页浅色纸感背景（深色模式下不使用） -->
     <color name="reader_eye">#CCE8CF</color>
@@ -18,7 +32,7 @@
     <color name="reader_sepia_muted">#85765E</color>
 
     <!-- 状态色 -->
-    <color name="danger">#C0392B</color>
-    <color name="ok">#1B7F3A</color>
-    <color name="error">#B23A2E</color>
+    <color name="danger">#A2453B</color>
+    <color name="ok">#4F7355</color>
+    <color name="error">#A2453B</color>
 </resources>

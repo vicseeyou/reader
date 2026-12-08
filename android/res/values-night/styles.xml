@@ -7,5 +7,14 @@
         <item name="android:navigationBarColor">@color/paper</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowBackground">@color/paper</item>
+        <item name="android:alertDialogTheme">@style/AppDialog</item>
+    </style>
+
+    <style name="AppDialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:textColorHint">@color/muted</item>
     </style>
 </resources>

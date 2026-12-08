@@ -10,9 +10,9 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:paddingLeft="8dp"
-        android:paddingTop="10dp"
-        android:paddingRight="16dp"
-        android:paddingBottom="6dp">
+        android:paddingTop="16dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="4dp">
 
         <TextView
             android:id="@+id/btn_back"
@@ -32,27 +32,30 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:fontFamily="serif"
+                android:letterSpacing="0.04"
                 android:text="推荐"
                 android:textColor="@color/ink"
-                android:textSize="16sp"
+                android:textSize="21sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.03"
                 android:text="多书源 · 番茄 / 速读谷 / 七猫"
                 android:textColor="@color/muted"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="14dp"
-        android:paddingTop="4dp"
-        android:paddingRight="14dp"
+        android:paddingLeft="20dp"
+        android:paddingTop="6dp"
+        android:paddingRight="20dp"
         android:paddingBottom="2dp"
         android:scrollbars="none">
 
@@ -66,10 +69,10 @@
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="14dp"
+        android:paddingLeft="20dp"
         android:paddingTop="2dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="4dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="2dp"
         android:scrollbars="none">
 
         <LinearLayout
@@ -82,10 +85,10 @@
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="14dp"
+        android:paddingLeft="20dp"
         android:paddingTop="0dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="4dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="2dp"
         android:scrollbars="none">
 
         <LinearLayout
@@ -99,13 +102,14 @@
         android:id="@+id/tv_rec_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="16dp"
-        android:paddingTop="2dp"
-        android:paddingRight="16dp"
+        android:letterSpacing="0.01"
+        android:paddingLeft="22dp"
+        android:paddingTop="4dp"
+        android:paddingRight="22dp"
         android:paddingBottom="6dp"
         android:text="正在挑选适合你的书…"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
 
     <ProgressBar
         android:id="@+id/rec_progress"
@@ -120,34 +124,38 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:divider="@color/line"
-        android:dividerHeight="1px"
+        android:clipToPadding="false"
+        android:divider="@android:color/transparent"
+        android:dividerHeight="0dp"
         android:listSelector="@drawable/sel_chapter"
-        android:scrollbars="vertical" />
+        android:paddingBottom="6dp"
+        android:scrollbars="none" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:paddingLeft="14dp"
-        android:paddingTop="6dp"
+        android:paddingTop="4dp"
         android:paddingRight="14dp"
-        android:paddingBottom="8dp">
+        android:paddingBottom="10dp">
 
         <LinearLayout
             android:id="@+id/rec_pager"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@drawable/bg_soft"
             android:gravity="center_vertical"
             android:orientation="horizontal"
+            android:padding="5dp"
             android:visibility="gone">
 
             <Button
                 android:id="@+id/btn_rec_prev"
                 android:layout_width="0dp"
-                android:layout_height="42dp"
+                android:layout_height="38dp"
                 android:layout_weight="1"
-                android:background="@drawable/bg_soft"
+                android:background="@drawable/bg_pill"
                 android:text="上一页"
                 android:textAllCaps="false"
                 android:textColor="@color/ink"
@@ -157,18 +165,18 @@
                 android:id="@+id/tv_rec_page"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:minWidth="76dp"
                 android:gravity="center"
+                android:minWidth="76dp"
                 android:text="第 1 页"
                 android:textColor="@color/muted"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btn_rec_next"
                 android:layout_width="0dp"
-                android:layout_height="42dp"
+                android:layout_height="38dp"
                 android:layout_weight="1"
-                android:background="@drawable/bg_soft"
+                android:background="@drawable/bg_pill"
                 android:text="下一页"
                 android:textAllCaps="false"
                 android:textColor="@color/ink"
@@ -178,8 +186,8 @@
         <Button
             android:id="@+id/btn_rec_refresh"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:background="@drawable/bg_soft"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_pill"
             android:text="换一批推荐"
             android:textAllCaps="false"
             android:textColor="@color/ink"

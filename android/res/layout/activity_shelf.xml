@@ -9,35 +9,38 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingLeft="20dp"
-        android:paddingTop="14dp"
-        android:paddingRight="20dp"
-        android:paddingBottom="6dp">
+        android:paddingLeft="24dp"
+        android:paddingTop="22dp"
+        android:paddingRight="24dp"
+        android:paddingBottom="4dp">
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:fontFamily="serif"
+            android:letterSpacing="0.04"
             android:text="书架"
             android:textColor="@color/ink"
-            android:textSize="20sp"
+            android:textSize="25sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tv_shelf_count"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="4dp"
+            android:letterSpacing="0.06"
             android:textColor="@color/muted"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingLeft="14dp"
-        android:paddingTop="6dp"
-        android:paddingRight="14dp"
+        android:paddingLeft="20dp"
+        android:paddingTop="14dp"
+        android:paddingRight="20dp"
         android:paddingBottom="8dp">
 
         <Button
@@ -45,10 +48,10 @@
             android:layout_width="0dp"
             android:layout_height="42dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_accent"
+            android:background="@drawable/bg_primary"
             android:text="搜书"
             android:textAllCaps="false"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/on_primary"
             android:textSize="14sp" />
 
         <Button
@@ -57,7 +60,7 @@
             android:layout_height="42dp"
             android:layout_marginLeft="8dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_ghost"
             android:text="推荐"
             android:textAllCaps="false"
             android:textColor="@color/ink"
@@ -69,7 +72,7 @@
             android:layout_height="42dp"
             android:layout_marginLeft="8dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_ghost"
             android:text="导入"
             android:textAllCaps="false"
             android:textColor="@color/ink"
@@ -81,7 +84,7 @@
             android:layout_height="42dp"
             android:layout_marginLeft="8dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_soft"
+            android:background="@drawable/bg_ghost"
             android:text="设置"
             android:textAllCaps="false"
             android:textColor="@color/ink"
@@ -92,9 +95,9 @@
         android:id="@+id/tv_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="16dp"
+        android:paddingLeft="24dp"
         android:paddingTop="2dp"
-        android:paddingRight="16dp"
+        android:paddingRight="24dp"
         android:paddingBottom="4dp"
         android:textColor="@color/muted"
         android:textSize="12sp"
@@ -113,8 +116,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
-        android:lineSpacingExtra="4dp"
-        android:padding="32dp"
+        android:lineSpacingExtra="6dp"
+        android:padding="40dp"
         android:text="书架还是空的。\n点上方「搜书」按书名或书号添加，\n也可以「导入」本机文件或网页链接。"
         android:textColor="@color/muted"
         android:textSize="14sp"
@@ -125,8 +128,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:divider="@color/line"
-        android:dividerHeight="1px"
+        android:divider="@android:color/transparent"
+        android:dividerHeight="0dp"
         android:listSelector="@drawable/sel_chapter"
-        android:scrollbars="vertical" />
+        android:paddingBottom="8dp"
+        android:clipToPadding="false"
+        android:scrollbars="none" />
 </LinearLayout>

@@ -3,7 +3,11 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@color/paper"
-    android:descendantFocusability="blocksDescendants">
+    android:descendantFocusability="blocksDescendants"
+    android:paddingLeft="14dp"
+    android:paddingTop="5dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="5dp">
 
     <LinearLayout
         android:id="@+id/shelf_actions"
@@ -30,7 +34,7 @@
             android:layout_weight="1"
             android:gravity="center"
             android:text="导出"
-            android:textColor="@color/accent"
+            android:textColor="@color/accent_deep"
             android:textSize="13sp" />
 
         <TextView
@@ -48,27 +52,30 @@
         android:id="@+id/shelf_content"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/paper"
+        android:background="@drawable/bg_soft"
+        android:elevation="1dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingLeft="16dp"
-        android:paddingTop="10dp"
-        android:paddingRight="16dp"
-        android:paddingBottom="10dp">
+        android:paddingLeft="14dp"
+        android:paddingTop="11dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="11dp">
 
         <FrameLayout
             android:id="@+id/shelf_cover_box"
             android:layout_width="54dp"
             android:layout_height="72dp"
-            android:background="#FFEDE6DC">
+            android:background="@drawable/bg_cover"
+            android:clipToOutline="true">
 
             <TextView
                 android:id="@+id/tv_cover_letter"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:fontFamily="serif"
                 android:gravity="center"
                 android:text="书"
-                android:textColor="#FF4A4038"
+                android:textColor="@color/cover_ink"
                 android:textSize="20sp"
                 android:textStyle="bold" />
 
@@ -84,7 +91,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginLeft="12dp"
+            android:layout_marginLeft="14dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -102,7 +109,7 @@
                 android:id="@+id/tv_shelf_progress"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="5dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:textColor="@color/muted"
@@ -112,17 +119,22 @@
                 android:id="@+id/tv_shelf_local"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
                 android:textColor="@color/muted"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
 
             <TextView
                 android:id="@+id/tv_shelf_new"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:textColor="@color/accent"
-                android:textSize="12sp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_pill_on"
+                android:paddingLeft="8dp"
+                android:paddingTop="2dp"
+                android:paddingRight="8dp"
+                android:paddingBottom="2dp"
+                android:textColor="@color/accent_deep"
+                android:textSize="11sp"
                 android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>

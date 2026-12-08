@@ -15,7 +15,7 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:paddingLeft="8dp"
-        android:paddingTop="10dp"
+        android:paddingTop="16dp"
         android:paddingRight="16dp"
         android:paddingBottom="8dp">
 
@@ -37,18 +37,21 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:fontFamily="serif"
+                android:letterSpacing="0.04"
                 android:text="设置"
                 android:textColor="@color/ink"
-                android:textSize="18sp"
+                android:textSize="21sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.03"
                 android:text="外观、导入、导出、签名与隐私"
                 android:textColor="@color/muted"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <ImageButton
@@ -69,14 +72,16 @@
         android:paddingBottom="6dp"
         android:text="外观"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:letterSpacing="0.12"
+        android:textSize="11sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="14dp"
-        android:layout_marginRight="14dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginRight="16dp"
         android:background="@drawable/bg_soft"
+        android:elevation="1dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingLeft="16dp"
@@ -121,15 +126,17 @@
         android:paddingBottom="6dp"
         android:text="导入"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:letterSpacing="0.12"
+        android:textSize="11sp" />
 
     <LinearLayout
         android:id="@+id/row_import_tasks"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="14dp"
-        android:layout_marginRight="14dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginRight="16dp"
         android:background="@drawable/bg_soft"
+        android:elevation="1dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingLeft="16dp"
@@ -176,15 +183,17 @@
         android:paddingBottom="6dp"
         android:text="导出"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:letterSpacing="0.12"
+        android:textSize="11sp" />
 
     <LinearLayout
         android:id="@+id/row_export"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="14dp"
-        android:layout_marginRight="14dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginRight="16dp"
         android:background="@drawable/bg_soft"
+        android:elevation="1dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingLeft="16dp"
@@ -231,15 +240,17 @@
         android:paddingBottom="6dp"
         android:text="书源"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:letterSpacing="0.12"
+        android:textSize="11sp" />
 
     <LinearLayout
         android:id="@+id/row_sources"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="14dp"
-        android:layout_marginRight="14dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginRight="16dp"
         android:background="@drawable/bg_soft"
+        android:elevation="1dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingLeft="16dp"
@@ -286,15 +297,17 @@
         android:paddingBottom="6dp"
         android:text="签名"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:letterSpacing="0.12"
+        android:textSize="11sp" />
 
     <LinearLayout
         android:id="@+id/row_signer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="14dp"
-        android:layout_marginRight="14dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginRight="16dp"
         android:background="@drawable/bg_soft"
+        android:elevation="1dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingLeft="16dp"

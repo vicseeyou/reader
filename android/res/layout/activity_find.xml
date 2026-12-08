@@ -10,9 +10,9 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:paddingLeft="8dp"
-        android:paddingTop="10dp"
-        android:paddingRight="16dp"
-        android:paddingBottom="6dp">
+        android:paddingTop="16dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="4dp">
 
         <TextView
             android:id="@+id/btn_back"
@@ -32,28 +32,32 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:fontFamily="serif"
+                android:letterSpacing="0.04"
                 android:text="找书"
                 android:textColor="@color/ink"
-                android:textSize="16sp"
+                android:textSize="21sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tv_find_sub"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.03"
                 android:text="按书名搜索 · 可切换来源"
                 android:textColor="@color/muted"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="6dp"
+        android:paddingLeft="20dp"
+        android:paddingTop="6dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="4dp"
         android:scrollbars="none">
 
         <LinearLayout
@@ -67,9 +71,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="6dp">
+        android:paddingLeft="20dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="4dp">
 
         <EditText
             android:id="@+id/input_find"
@@ -92,13 +96,13 @@
             android:layout_width="wrap_content"
             android:layout_height="44dp"
             android:layout_marginLeft="8dp"
-            android:background="@drawable/bg_accent"
+            android:background="@drawable/bg_primary"
             android:minWidth="68dp"
             android:paddingLeft="14dp"
             android:paddingRight="14dp"
             android:text="搜索"
             android:textAllCaps="false"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/on_primary"
             android:textSize="14sp" />
     </LinearLayout>
 
@@ -106,13 +110,14 @@
         android:id="@+id/tv_find_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="16dp"
-        android:paddingTop="2dp"
-        android:paddingRight="16dp"
+        android:letterSpacing="0.01"
+        android:paddingLeft="22dp"
+        android:paddingTop="4dp"
+        android:paddingRight="22dp"
         android:paddingBottom="6dp"
         android:text="输入书名搜索；输入纯数字书号可直接打开。"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
 
     <ProgressBar
         android:id="@+id/find_progress"
@@ -127,24 +132,26 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:divider="@color/line"
-        android:dividerHeight="1px"
+        android:clipToPadding="false"
+        android:divider="@android:color/transparent"
+        android:dividerHeight="0dp"
         android:listSelector="@drawable/sel_chapter"
-        android:scrollbars="vertical" />
+        android:paddingBottom="6dp"
+        android:scrollbars="none" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingLeft="14dp"
-        android:paddingTop="8dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="8dp">
+        android:paddingLeft="20dp"
+        android:paddingTop="4dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="10dp">
 
         <Button
             android:id="@+id/btn_similar"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:background="@drawable/bg_soft"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_ghost"
             android:text="找当前书的相似作品"
             android:textAllCaps="false"
             android:textColor="@color/ink"
