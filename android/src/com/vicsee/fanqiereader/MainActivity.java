@@ -195,6 +195,13 @@ public class MainActivity extends Activity {
     private ShelfAdapter shelfAdapter;
     private int shelfToken;
 
+    // 书架多选：长按进入，点按勾选，底部「全选 / 删除 / 取消」
+    private boolean shelfSelectMode;
+    private final Set<String> shelfSelected = new HashSet<>();
+    private TextView shelfTitleText;
+    private LinearLayout shelfSelectBar;
+    private TextView shelfSelectDelete;
+
     // 书架下拉更新 / 左滑操作
     private static final int SHELF_ACTION_WIDTH_DP = 216;
     private int openShelfPos = -1;
@@ -435,6 +442,12 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_shelf);
         applyStatusBar();
 
+        shelfTitleText = findViewById(R.id.tv_shelf_title);
+        shelfSelectBar = findViewById(R.id.shelf_select_bar);
+        shelfSelectDelete = findViewById(R.id.btn_shelf_select_delete);
+        shelfSelectMode = false;
+        shelfSelected.clear();
+
         final ListView list = findViewById(R.id.list_shelf);
         final TextView empty = findViewById(R.id.tv_shelf_empty);
         final TextView count = findViewById(R.id.tv_shelf_count);
@@ -469,6 +482,12 @@ public class MainActivity extends Activity {
             @Override
             public void onItemClick(android.widget.AdapterView<?> p, View v,
                                     int position, long id) {
+                if (shelfSelectMode) {
+                    if (position >= 0 && position < shelfBooks.size()) {
+                        toggleShelfSelected(shelfBooks.get(position).bookId);
+                    }
+                    return;
+                }
                 if (openShelfPos >= 0) {
                     closeOpenShelfRow();
                     return;
@@ -480,6 +499,25 @@ public class MainActivity extends Activity {
                 if (position < 0 || position >= shelfBooks.size()) return;
                 openBook(shelfBooks.get(position).bookId);
             }
+        });
+        list.setOnItemLongClickListener(new android.widget.AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(android.widget.AdapterView<?> p, View v,
+                                           int position, long id) {
+                if (position < 0 || position >= shelfBooks.size()) return false;
+                if (shelfSelectMode) return true;
+                enterShelfSelect(shelfBooks.get(position).bookId);
+                return true;
+            }
+        });
+        findViewById(R.id.btn_shelf_select_all).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { selectAllShelf(); }
+        });
+        findViewById(R.id.btn_shelf_select_delete).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmBatchDelete(); }
+        });
+        findViewById(R.id.btn_shelf_select_cancel).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { exitShelfSelect(); }
         });
         list.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent e) {
@@ -868,6 +906,8 @@ public class MainActivity extends Activity {
 
     /** 书架列表触摸：左滑露出操作，右侧点按执行，顶部下拉触发整体更新。 */
     private boolean handleShelfTouch(ListView list, MotionEvent e) {
+        // 多选模式下不响应左滑 / 下拉，点按交给 ListView 做勾选
+        if (shelfSelectMode) return false;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 shelfDownX = e.getX();
@@ -3201,10 +3241,7 @@ public class MainActivity extends Activity {
         shelfBooks.addAll(loadVisibleShelf());
         shelfAdapter.notifyDataSetChanged();
         loadShelfLocalCounts();
-        if (shelfCountText != null) {
-            shelfCountText.setText(shelfBooks.isEmpty()
-                    ? "0 本" : "共 " + shelfBooks.size() + " 本");
-        }
+        updateShelfSelectUi();
         if (shelfEmptyText != null) {
             shelfEmptyText.setVisibility(shelfBooks.isEmpty() ? View.VISIBLE : View.GONE);
         }
@@ -5847,6 +5884,92 @@ public class MainActivity extends Activity {
         setPrivate(bookId, false);
     }
 
+    // ------------------------------------------------------- 书架多选删除
+
+    /** 长按一本书进入多选，并把按到的那本直接选上。 */
+    private void enterShelfSelect(String bookId) {
+        closeOpenShelfRow();
+        shelfSelectMode = true;
+        shelfSelected.clear();
+        if (bookId != null && !bookId.isEmpty()) shelfSelected.add(bookId);
+        updateShelfSelectUi();
+    }
+
+    private void exitShelfSelect() {
+        shelfSelectMode = false;
+        shelfSelected.clear();
+        updateShelfSelectUi();
+    }
+
+    private void toggleShelfSelected(String bookId) {
+        if (bookId == null) return;
+        if (!shelfSelected.remove(bookId)) shelfSelected.add(bookId);
+        updateShelfSelectUi();
+    }
+
+    private void selectAllShelf() {
+        for (ShelfBook s : shelfBooks) shelfSelected.add(s.bookId);
+        updateShelfSelectUi();
+    }
+
+    private void updateShelfSelectUi() {
+        if (shelfTitleText != null) {
+            shelfTitleText.setText(shelfSelectMode
+                    ? "已选 " + shelfSelected.size() + " 本" : "书架");
+        }
+        if (shelfCountText != null) {
+            String base = shelfBooks.isEmpty() ? "0 本" : "共 " + shelfBooks.size() + " 本";
+            shelfCountText.setText(shelfSelectMode ? base + " · 点按选择" : base);
+        }
+        if (shelfSelectBar != null) {
+            shelfSelectBar.setVisibility(shelfSelectMode ? View.VISIBLE : View.GONE);
+        }
+        if (shelfSelectDelete != null) {
+            shelfSelectDelete.setText(shelfSelected.isEmpty()
+                    ? "删除" : "删除 (" + shelfSelected.size() + ")");
+            shelfSelectDelete.setEnabled(!shelfSelected.isEmpty());
+            shelfSelectDelete.setAlpha(shelfSelected.isEmpty() ? 0.35f : 1f);
+        }
+        if (shelfAdapter != null) shelfAdapter.notifyDataSetChanged();
+    }
+
+    /** 批量删除：移出书架，同时删掉本机缓存、阅读进度和导入任务。 */
+    private void confirmBatchDelete() {
+        final List<String> ids = new ArrayList<>(shelfSelected);
+        if (ids.isEmpty()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("删除选中的 " + ids.size() + " 本")
+                .setMessage("会同时移出书架，并删除这些书的本机缓存和阅读进度。")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        for (String id : ids) {
+                            downloadCancelled.add(id);
+                            deleteBookLocal(id);
+                        }
+                        removeShelfBatch(ids);
+                        toast("已删除 " + ids.size() + " 本");
+                        showShelf();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 一次读写完成批量移出，避免逐本 load / save。 */
+    private void removeShelfBatch(List<String> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        Set<String> drop = new HashSet<>(ids);
+        List<ShelfBook> list = loadShelf();
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (drop.contains(list.get(i).bookId)) list.remove(i);
+        }
+        saveShelf(list);
+        Set<String> hidden = privacyIds();
+        if (hidden.removeAll(drop)) {
+            prefs.edit().putStringSet("privacy_ids", hidden).apply();
+        }
+    }
+
     /** 导入链接后直接把书放进书架，不用先点开一章。 */
     private void addShelfEntry(String bookId, String name) {
         List<ShelfBook> list = loadShelf();
@@ -6063,12 +6186,14 @@ public class MainActivity extends Activity {
             TextView rename = view.findViewById(R.id.btn_shelf_rename);
             TextView export = view.findViewById(R.id.btn_shelf_export);
             TextView newHint = view.findViewById(R.id.tv_shelf_new);
+            TextView check = view.findViewById(R.id.tv_shelf_check);
             View content = view.findViewById(R.id.shelf_content);
             View coverBox = view.findViewById(R.id.shelf_cover_box);
             ImageView cover = view.findViewById(R.id.iv_shelf_cover);
             TextView coverLetter = view.findViewById(R.id.tv_cover_letter);
 
-            content.setTranslationX(i == openShelfPos ? -dp(SHELF_ACTION_WIDTH_DP) : 0);
+            content.setTranslationX(shelfSelectMode ? 0
+                    : (i == openShelfPos ? -dp(SHELF_ACTION_WIDTH_DP) : 0));
             String display = shelfDisplayName(s);
             name.setText("《" + display + "》");
             coverLetter.setText(coverLetter(display));
@@ -6118,6 +6243,20 @@ public class MainActivity extends Activity {
                 newHint.setText("可更新 " + s.newCount + " 章");
             } else {
                 newHint.setVisibility(View.GONE);
+            }
+            if (shelfSelectMode) {
+                boolean on = shelfSelected.contains(s.bookId);
+                check.setVisibility(View.VISIBLE);
+                check.setBackgroundResource(
+                        on ? R.drawable.bg_check_on : R.drawable.bg_check_off);
+                check.setText(on ? "✓" : "");
+                check.setTextColor(getResources().getColor(R.color.on_primary));
+                content.setBackgroundResource(
+                        on ? R.drawable.bg_soft_selected : R.drawable.bg_soft);
+            } else {
+                check.setVisibility(View.GONE);
+                check.setText("");
+                content.setBackgroundResource(R.drawable.bg_soft);
             }
             // 操作区不挂点击事件：触摸统一交给书架手势处理，
             // 否则隐藏的操作按钮会抢走滑动事件。
@@ -6835,6 +6974,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (page == PAGE_HOME && shelfSelectMode) {
+            exitShelfSelect();
+            return;
+        }
         if (page == PAGE_HOME && openShelfPos >= 0) {
             closeOpenShelfRow();
             return;

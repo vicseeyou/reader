@@ -15,6 +15,7 @@
         android:paddingBottom="4dp">
 
         <TextView
+            android:id="@+id/tv_shelf_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="serif"
@@ -134,4 +135,51 @@
         android:paddingBottom="8dp"
         android:clipToPadding="false"
         android:scrollbars="none" />
+
+    <LinearLayout
+        android:id="@+id/shelf_select_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingLeft="20dp"
+        android:paddingTop="10dp"
+        android:paddingRight="20dp"
+        android:paddingBottom="16dp"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/btn_shelf_select_all"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_ghost"
+            android:text="全选"
+            android:textAllCaps="false"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btn_shelf_select_delete"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginLeft="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_ghost"
+            android:text="删除"
+            android:textAllCaps="false"
+            android:textColor="@color/danger"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btn_shelf_select_cancel"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginLeft="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_ghost"
+            android:text="取消"
+            android:textAllCaps="false"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+    </LinearLayout>
 </LinearLayout>
