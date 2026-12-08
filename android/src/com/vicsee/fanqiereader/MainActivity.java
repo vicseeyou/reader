@@ -2192,12 +2192,44 @@ public class MainActivity extends Activity {
                         + "\n\n可以换个书源搜同名书，一般能看全本。")
                 .setPositiveButton("换源找同名书", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
-                        showFind(PAGE_LIST);
-                        startFindSearch(b.bookName);
+                        findAlternativeSource(b.bookName);
                     }
                 })
                 .setNegativeButton("知道了", null)
                 .show();
+    }
+
+    /**
+     * 换源找同名书：跳过番茄，优先用上次选过的其它书源，
+     * 没有就挑第一个启用的速读谷 / 七猫 / 导入源。
+     * 之前的实现直接调用 startFindSearch，而找书页默认还停在番茄，
+     * 点「换源」其实又把番茄搜了一遍。
+     */
+    private void findAlternativeSource(String keyword) {
+        BookSource pick = null;
+        BookSource cur = SourceManager.get(findSourceId);
+        if (cur != null && cur.enabled && !"fanqie".equals(cur.type)) pick = cur;
+        if (pick == null) {
+            for (BookSource s : SourceManager.enabled()) {
+                if (!"fanqie".equals(s.type)) { pick = s; break; }
+            }
+        }
+        if (pick == null) {
+            toast("没有可换的书源，去「设置 → 书源」启用速读谷或七猫");
+            return;
+        }
+        findSourceId = pick.id;
+        findToken++;
+        findResults.clear();
+        findKeyword = "";
+        findHasMore = false;
+        findPaged = false;
+        findLoadingMore = false;
+        findSourcePage = 1;
+        findScrollPos = 0;
+        findScrollTop = 0;
+        showFind(PAGE_LIST);
+        startFindSearch(keyword);
     }
 
     private Api.Book directoryWithCache(String bookId) throws Exception {
@@ -2516,6 +2548,36 @@ public class MainActivity extends Activity {
 
     private void saveWebImportMeta(String bookId, String bookName, WebImport.Source src) {
         try {
+            // 目录顺序变了（例如站点重复章节被去重）：旧缓存是按旧章号存的，
+            // 继续用会串章。目录和上一次不一样时直接清掉这本书的正文缓存。
+            boolean sameDirectory = false;
+            boolean hadOld = false;
+            try {
+                JSONObject old = new JSONObject(readText(webMetaFile(bookId)));
+                JSONArray oldArr = old.optJSONArray("chapters");
+                hadOld = true;
+                if (oldArr != null && oldArr.length() == src.chapters.size()) {
+                    sameDirectory = true;
+                    for (int i = 0; i < oldArr.length(); i++) {
+                        JSONObject oc = oldArr.optJSONObject(i);
+                        if (oc == null
+                                || !src.chapters.get(i).url.equals(oc.optString("url", ""))) {
+                            sameDirectory = false;
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            if (hadOld && !sameDirectory) {
+                deleteRecursive(new File(getCacheDir(), "ch_" + bookId));
+                List<String> keys = new ArrayList<>();
+                for (String k : memCache.keySet()) {
+                    if (k.startsWith(bookId + ":")) keys.add(k);
+                }
+                for (String k : keys) memCache.remove(k);
+            }
+
             JSONObject o = new JSONObject();
             o.put("url", src.url);
             o.put("sourceId", src.sourceId == null ? "" : src.sourceId);
@@ -3856,8 +3918,16 @@ public class MainActivity extends Activity {
                         findHasMore = !result.isEmpty();
                         findLoadingMore = false;
                         if (result.isEmpty()) {
+                            String next = "";
+                            for (BookSource other : SourceManager.enabled()) {
+                                if (!"fanqie".equals(other.type)
+                                        && !other.id.equals(src.id)) {
+                                    next = "，点上面的「" + other.name + "」再试";
+                                    break;
+                                }
+                            }
                             setFindBusy(false, "「" + src.name + "」没搜到"
-                                    + (fail == null ? "" : "：" + fail));
+                                    + (fail == null ? "" : "：" + fail) + next);
                         } else {
                             setFindBusy(false, findSummary());
                             maybeLoadMoreForShortList();
@@ -4963,6 +5033,14 @@ public class MainActivity extends Activity {
         readerBox = box;
         readerHeader = title;
         readerMeta = meta;
+        meta.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (page == PAGE_READ && book != null) {
+                    saveReaderPosition();
+                    findAlternativeSource(book.bookName);
+                }
+            }
+        });
         readerProgress = progress;
         readerBlocks.clear();
         readerNextLoading = false;
@@ -5358,7 +5436,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (top.content.trial) {
-            readerMeta.setText("试读片段 · 约 " + top.content.wordNumber + " 字");
+            readerMeta.setText("试读片段 · 约 " + top.content.wordNumber + " 字 · 换源找全本");
         } else if (top.content.text != null) {
             readerMeta.setText(top.content.text.length() + " 字");
         } else {

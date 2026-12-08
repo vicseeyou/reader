@@ -238,7 +238,8 @@ public class LegadoSource extends BookSource {
             for (HtmlDoc.Node item : items) {
                 String title = valueFrom(item, nameRule).trim();
                 String href = valueFrom(item, urlRule).trim();
-                if (href.isEmpty() || href.startsWith("javascript:")) continue;
+                if (href.isEmpty() || href.startsWith("javascript:")
+                        || href.startsWith("#")) continue;
                 String abs = Http.absolute(bookUrl, href);
                 if (title.isEmpty()) title = "第 " + (out.size() + 1) + " 章";
                 if (seenChapters.add(abs)) out.add(new TocItem(title, abs));

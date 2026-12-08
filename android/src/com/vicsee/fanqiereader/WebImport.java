@@ -303,21 +303,25 @@ public final class WebImport {
         }
 
         List<String> seen = new ArrayList<>();
-        parse20zwChapters(s, first, bookRoot, seen);
+        // 20zw 的最后一页目录会把同一章的不同转写版本重复列出来（同标题不同地址），
+        // 有的书还会把番外、续集混进来。按标题去重，保留第一次出现的正文，
+        // 否则目录看起来章节重复、顺序跳回，容易被误认为「章节不全」。
+        Set<String> seenTitles = new HashSet<>();
+        parse20zwChapters(s, first, bookRoot, seen, seenTitles);
         for (int i = 1; i < pages.size(); i++) {
             try {
-                parse20zwChapters(s, fetch(pages.get(i)), bookRoot, seen);
+                parse20zwChapters(s, fetch(pages.get(i)), bookRoot, seen, seenTitles);
             } catch (Exception e) {
                 // 目录页偶发抓取失败会整页丢 100 章，隔一秒再补一次
                 try {
                     sleepQuietly(1200);
-                    parse20zwChapters(s, fetch(pages.get(i)), bookRoot, seen);
+                    parse20zwChapters(s, fetch(pages.get(i)), bookRoot, seen, seenTitles);
                 } catch (Exception ignored) {
                 }
             }
         }
         if (s.chapters.isEmpty()) {
-            parse20zwChapters(s, html, bookRoot, seen);
+            parse20zwChapters(s, html, bookRoot, seen, seenTitles);
         }
         if (s.chapters.isEmpty()) {
             throw new IOException("没找到章节列表，可能该站点结构不支持");
@@ -327,7 +331,7 @@ public final class WebImport {
     }
 
     private static void parse20zwChapters(Source s, String list, String bookRoot,
-                                          List<String> seen) {
+                                          List<String> seen, Set<String> seenTitles) {
         String rootPath = pathOf(bookRoot);
         Matcher a = LINK_TAG.matcher(list);
         while (a.find()) {
@@ -344,6 +348,8 @@ public final class WebImport {
             String title = HtmlText.toText(a.group(2)).trim();
             if (title.isEmpty() || isNavTitle(title)) continue;
             if (seen.contains(abs)) continue;
+            String normTitle = title.replaceAll("\\s+", "");
+            if (!seenTitles.add(normTitle)) continue;
             seen.add(abs);
             s.chapters.add(new Chapter(title, abs));
         }
