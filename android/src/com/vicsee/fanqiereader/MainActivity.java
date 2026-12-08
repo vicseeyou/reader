@@ -253,6 +253,8 @@ public class MainActivity extends Activity {
     private int findSourcePage = 1;
     private String lockedHintBook = "";
     private boolean addShelfOnOpen = false;
+    /** 每本书是不是番茄在线书（连载，可更新新章节），避免反复读目录文件。 */
+    private final Map<String, Boolean> fanqieBookCache = new HashMap<>();
 
     // 推荐页状态
     private final List<Api.BookInfo> recommendResults = new ArrayList<>();
@@ -1057,7 +1059,8 @@ public class MainActivity extends Activity {
         final List<String> ids = new ArrayList<>();
         final List<String> names = new ArrayList<>();
         for (ShelfBook s : shelfBooks) {
-            if (!isLocalBook(s.bookId)) {
+            // 番茄书即使整本下载过也要检查新章节；txt/pdf、网页导入不查
+            if (!isLocalBook(s.bookId) || isFanqieBook(s.bookId)) {
                 ids.add(s.bookId);
                 names.add(s.name);
             }
@@ -1164,7 +1167,8 @@ public class MainActivity extends Activity {
         final List<ShelfBook> unfinished = new ArrayList<>();
         for (ShelfBook s : shelfBooks) {
             if (isWebImported(s.bookId) && !isImported(s.bookId)) unfinished.add(s);
-            else if (!isLocalBook(s.bookId)) candidates.add(s);
+            // 番茄书可以更新新章节（含已经整本下载过的）
+            else if (!isLocalBook(s.bookId) || isFanqieBook(s.bookId)) candidates.add(s);
         }
         for (ShelfBook s : unfinished) {
             if (runningImportCount() >= MAX_PARALLEL_IMPORT) break;
@@ -2030,7 +2034,8 @@ public class MainActivity extends Activity {
                 local.setText(running
                         ? (s.local > 0 ? "后台导入中 · 本机 " + s.local + " 章" : "后台导入中…")
                         : (s.local > 0 ? "本机已存 " + s.local + " 章 · 未导完" : "未导完，点开继续导入"));
-            } else if (isLocalBook(s.bookId) || s.local == -2) {
+            } else if (s.local == -2
+                    || (isLocalBook(s.bookId) && !isFanqieBook(s.bookId))) {
                 local.setText("已导入全本");
             } else if (s.local > 0) {
                 local.setText("本机已存 " + s.local + " 章");
@@ -2152,13 +2157,20 @@ public class MainActivity extends Activity {
         if (isWebImported(bookId) || webBook) {
             if (local != null) return local;
         }
-        // 导入过的全本优先（里面有锁定章的完整正文）
-        if (new File(getCacheDir(), "imported_" + bookId).exists()) {
+        // 番茄书是连载的：整本下载过也要先问一次目录，否则新章节永远看不到。
+        // txt/pdf 导入和网页导入的目录是固定的，直接读本机。
+        if (new File(getCacheDir(), "imported_" + bookId).exists()
+                && !isFanqieBook(bookId)) {
             Api.Book cached = loadDirectory(bookId);
             if (cached != null) return cached;
         }
+        // 已整本下载过的番茄书：目录还是要刷新（拿新章节），但网络不通时别久等
+        final boolean offlineFirst = new File(getCacheDir(),
+                "imported_" + bookId).exists() && isFanqieBook(bookId);
         try {
-            Api.Book b = Api.directory(bookId);
+            Api.Book b = offlineFirst
+                    ? Api.directory(bookId, 5000, 8000)
+                    : Api.directory(bookId);
             saveDirectory(b);
             return b;
         } catch (Exception e) {
@@ -3405,6 +3417,11 @@ public class MainActivity extends Activity {
                     : (isImportingBook(bookId) ? "导入中" : "继续导入"));
             return;
         }
+        // 番茄书是连载的：即使整本已下载过，也要留着「下载」用来补新章节
+        if (isFanqieBook(bookId)) {
+            downloadBtn.setText("下载");
+            return;
+        }
         downloadBtn.setText(isImported(bookId) ? "已导入" : "下载");
     }
 
@@ -3419,7 +3436,7 @@ public class MainActivity extends Activity {
             } else {
                 extra = " · 本机 " + cachedChapterCount(b.bookId) + " 章（未导完）";
             }
-        } else if (isImported(b.bookId)) {
+        } else if (isImported(b.bookId) && !isFanqieBook(b.bookId)) {
             extra = " · 已导入全本";
         } else {
             int local = cachedChapterCount(b.bookId);
@@ -6190,7 +6207,8 @@ public class MainActivity extends Activity {
         if (hidden.isEmpty()) return out;
         for (ShelfBook s : loadShelf()) {
             if (!hidden.contains(s.bookId)) continue;
-            s.local = isLocalBook(s.bookId) ? -2 : cachedChapterCount(s.bookId);
+            s.local = (isLocalBook(s.bookId) && !isFanqieBook(s.bookId))
+                    ? -2 : cachedChapterCount(s.bookId);
             out.add(s);
         }
         return out;
@@ -6550,6 +6568,44 @@ public class MainActivity extends Activity {
         return new File(getCacheDir(), "imported_" + bookId).exists();
     }
 
+    /**
+     * 是不是番茄在线书（目录项是纯数字 itemId，而不是 web- / import- 前缀）。
+     * 只读目录缓存开头一小段，结果按书缓存，列表里逐本判断也不卡。
+     */
+    private boolean isFanqieBook(String bookId) {
+        if (bookId == null || bookId.isEmpty()) return false;
+        synchronized (fanqieBookCache) {
+            Boolean hit = fanqieBookCache.get(bookId);
+            if (hit != null) return hit;
+        }
+        boolean result = false;
+        File f = dirCacheFile(bookId);
+        if (f != null && f.exists()) {
+            FileInputStream in = null;
+            try {
+                in = new FileInputStream(f);
+                byte[] buf = new byte[256];
+                int n = in.read(buf);
+                if (n > 0) {
+                    String head = new String(buf, 0, n, "UTF-8");
+                    String mark = "\"item_id\":\"";
+                    int i = head.indexOf(mark);
+                    if (i >= 0) {
+                        String rest = head.substring(i + mark.length());
+                        result = !rest.startsWith("web-") && !rest.startsWith("import-");
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                try { if (in != null) in.close(); } catch (Exception ignored) { }
+            }
+        }
+        synchronized (fanqieBookCache) {
+            fanqieBookCache.put(bookId, result);
+        }
+        return result;
+    }
+
     /** 本机书：txt/pdf 导入、网页导入（含后台还在补章节的）。 */
     private boolean isLocalBook(String bookId) {
         return isImported(bookId) || isWebImported(bookId);
@@ -6560,9 +6616,9 @@ public class MainActivity extends Activity {
         return names == null ? 0 : names.length;
     }
 
-    /** 完整（非试读）正文的章节数；-2 表示整本导入。 */
+    /** 完整（非试读）正文的章节数；-2 表示整本导入（番茄书不算，它还会更新）。 */
     private int countFullCached(String bookId) {
-        if (isImported(bookId)) return -2;
+        if (isImported(bookId) && !isFanqieBook(bookId)) return -2;
         File dir = new File(getCacheDir(), "ch_" + bookId);
         String[] names = dir.list();
         if (names == null) return 0;
@@ -6589,6 +6645,9 @@ public class MainActivity extends Activity {
         }
         deleteRecursive(new File(getCacheDir(), "ch_" + bookId));
         dirCacheFile(bookId).delete();
+        synchronized (fanqieBookCache) {
+            fanqieBookCache.remove(bookId);
+        }
         new File(getCacheDir(), "imported_" + bookId).delete();
         webMetaFile(bookId).delete();
         webUrlCache.remove(bookId);
@@ -6679,7 +6738,8 @@ public class MainActivity extends Activity {
                 local.setText(running
                         ? "导入中 · " + left
                         : left + " · 未导完，下拉刷新继续");
-            } else if (isLocalBook(s.bookId) || s.local == -2) {
+            } else if (s.local == -2
+                    || (isLocalBook(s.bookId) && !isFanqieBook(s.bookId))) {
                 local.setText("已导入全本");
             } else if (s.local > 0) {
                 local.setText("在线读 · 本机缓存 " + s.local + " 章");
@@ -6726,7 +6786,7 @@ public class MainActivity extends Activity {
             resumeWebImport(book.bookId, book.bookName);
             return;
         }
-        if (isLocalBook(book.bookId)) {
+        if (isLocalBook(book.bookId) && !isFanqieBook(book.bookId)) {
             toast("这本是导入的书，正文已经保存在手机里");
             return;
         }
@@ -7340,6 +7400,10 @@ public class MainActivity extends Activity {
             FileOutputStream out = new FileOutputStream(f);
             out.write(arr.toString().getBytes("UTF-8"));
             out.close();
+            // 目录换了，重新判定这本书的类型（番茄 / 网页 / 本机）
+            synchronized (fanqieBookCache) {
+                fanqieBookCache.remove(b.bookId);
+            }
         } catch (Exception ignored) {
         }
     }
