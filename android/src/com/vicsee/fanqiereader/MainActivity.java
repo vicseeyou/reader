@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.text.Editable;
+import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextWatcher;
@@ -350,7 +351,7 @@ public class MainActivity extends Activity {
                 readerCameFromList = false;
                 readerControlsShown = false;
                 pendingRestoreOrder = prefs.getInt("pos_" + rb.bookId, -1);
-                pendingRestoreOffset = prefs.getInt("off_" + rb.bookId, 0);
+                pendingRestoreOffset = savedReaderOffset(rb.bookId);
                 showReader(savedChapterIndex(rb, ri));
                 return;
             }
@@ -2087,7 +2088,7 @@ public class MainActivity extends Activity {
                             readerCameFromList = false;
                             readerControlsShown = false;
                             pendingRestoreOrder = prefs.getInt("pos_" + bookId, -1);
-                            pendingRestoreOffset = prefs.getInt("off_" + bookId, 0);
+                            pendingRestoreOffset = savedReaderOffset(bookId);
                             showReader(savedChapterIndex(b, -1));
                         }
                     });
@@ -3375,6 +3376,20 @@ public class MainActivity extends Activity {
         if (target < 0) target = 0;
         if (target >= b.chapters.size()) target = b.chapters.size() - 1;
         return target;
+    }
+
+    private static final String PAGE_MODE_VERTICAL = "vertical";
+    private static final String PAGE_MODE_HORIZONTAL = "horizontal";
+
+    private boolean isHorizontalModePref() {
+        return prefs != null && PAGE_MODE_HORIZONTAL.equals(
+                prefs.getString("reader_page_mode", PAGE_MODE_VERTICAL));
+    }
+
+    /** 阅读进度：上下翻页存像素偏移，左右翻页存章节内字符偏移。 */
+    private int savedReaderOffset(String bookId) {
+        String key = (isHorizontalModePref() ? "hoff_" : "off_") + bookId;
+        return prefs == null ? 0 : prefs.getInt(key, 0);
     }
 
     /** 目录页右上角按钮：下载 / 停止 / 已导入 —— 不再出现「更新」。 */
@@ -4917,13 +4932,23 @@ public class MainActivity extends Activity {
         currentIndex = index;
         final int token = ++readerToken;
         final Api.Chapter ch = book.chapters.get(index);
-        final boolean restore = pendingRestoreOrder == ch.order && pendingRestoreOffset > 0;
+        readerHorizontalMode = isHorizontalModePref();
+        final boolean restore = pendingRestoreOrder == ch.order;
         final int restoreOffset = restore ? pendingRestoreOffset : 0;
+        final int restoreChar = restore ? pendingRestoreChar : -1;
         pendingRestoreOrder = -1;
         pendingRestoreOffset = 0;
-        prefs.edit().putInt("pos_" + book.bookId, ch.order)
-                .putInt("off_" + book.bookId, restoreOffset)
-                .putString("last_book", book.bookId).apply();
+        pendingRestoreChar = -1;
+        SharedPreferences.Editor posEdit = prefs.edit()
+                .putInt("pos_" + book.bookId, ch.order)
+                .putString("last_book", book.bookId);
+        if (readerHorizontalMode) {
+            posEdit.putInt("hoff_" + book.bookId,
+                    restoreChar >= 0 ? restoreChar : Math.max(0, restoreOffset));
+        } else {
+            posEdit.putInt("off_" + book.bookId, restoreOffset);
+        }
+        posEdit.apply();
 
         setContentView(R.layout.activity_reader);
         final View root = findViewById(R.id.reader_root);
@@ -4935,6 +4960,27 @@ public class MainActivity extends Activity {
         final TextView nightBtn = findViewById(R.id.btn_night);
         final TextView bgBtn = findViewById(R.id.btn_bg);
         readerControls = findViewById(R.id.reader_controls);
+        readerPageHost = findViewById(R.id.reader_page_host);
+        readerPageA = findViewById(R.id.reader_page_a);
+        readerPageB = findViewById(R.id.reader_page_b);
+        readerPageCurrent = readerPageA;
+        readerPageIncoming = readerPageB;
+        readerPageIncoming.setVisibility(View.GONE);
+        readerPageIncoming.setTranslationX(0);
+        readerPageCurrent.setTranslationX(0);
+        readerPages.clear();
+        readerPageChapter = index;
+        readerPageIndex = 0;
+        readerPageContent = null;
+        readerPageTrial = false;
+        pendingPagedRestore = -1;
+        if (readerHorizontalMode) {
+            scroll.setVisibility(View.GONE);
+            readerPageHost.setVisibility(View.VISIBLE);
+        } else {
+            readerPageHost.setVisibility(View.GONE);
+            scroll.setVisibility(View.VISIBLE);
+        }
 
         readerScroll = scroll;
         readerBox = box;
@@ -5000,14 +5046,14 @@ public class MainActivity extends Activity {
                 showReaderBgPicker(root, box, title, meta, nightBtn, scroll);
             }
         });
+        findViewById(R.id.btn_page_mode).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showPageModePicker();
+            }
+        });
         final TextView prevChBtn = findViewById(R.id.btn_prev_chapter);
         final TextView nextChBtn = findViewById(R.id.btn_next_chapter);
-        boolean hasPrev = index > 0;
-        boolean hasNext = index + 1 < book.chapters.size();
-        prevChBtn.setEnabled(hasPrev);
-        prevChBtn.setAlpha(hasPrev ? 1f : 0.3f);
-        nextChBtn.setEnabled(hasNext);
-        nextChBtn.setAlpha(hasNext ? 1f : 0.3f);
+        updateChapterNav();
         prevChBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (currentIndex > 0) showReader(currentIndex - 1);
@@ -5029,7 +5075,12 @@ public class MainActivity extends Activity {
             }
         });
 
-        // 先放当前章，之后向下滑自动接下一章，向上滑自动接上一章
+        if (readerHorizontalMode) {
+            attachPagedReader(index, restoreChar >= 0 ? restoreChar : restoreOffset);
+            return;
+        }
+
+        // 上下翻页：先放当前章，之后向下滑自动接下一章，向上滑自动接上一章
         final ReaderBlock first = newReaderBlock(index, "正在获取正文…");
         first.view.setTextColor(readerMutedColor);
         readerBox.addView(first.view);
@@ -5099,7 +5150,9 @@ public class MainActivity extends Activity {
             @Override public void onContent(Api.Content c) {
                 if (token != readerToken) return;
                 fillReaderBlock(first, c);
-                if (restoreOffset > 0) {
+                if (restoreChar >= 0) {
+                    restoreReaderCharOffset(restoreChar);
+                } else if (restoreOffset > 0) {
                     restoreReaderOffset(restoreOffset);
                 } else {
                     updateReaderHeaderFromScroll(readerScroll == null ? 0 : readerScroll.getScrollY());
@@ -5125,9 +5178,35 @@ public class MainActivity extends Activity {
     /** 从书架 / 找书 / 隐私页打开时，待恢复的章节内滚动位置。 */
     private int pendingRestoreOrder = -1;
     private int pendingRestoreOffset = 0;
+    /** 左右翻页模式下的章节内字符位置（与 pendingRestoreOffset 二选一）。 */
+    private int pendingRestoreChar = -1;
     private final Runnable saveReaderPosRunnable = new Runnable() {
         @Override public void run() { saveReaderPosition(); }
     };
+
+    // 阅读页「左右翻页」状态
+    private boolean readerHorizontalMode;
+    private View readerPageHost;
+    private TextView readerPageA;
+    private TextView readerPageB;
+    private TextView readerPageCurrent;
+    private TextView readerPageIncoming;
+    private final List<ReaderPage> readerPages = new ArrayList<>();
+    private int readerPageIndex;
+    private int readerPageChapter = -1;
+    private Api.Content readerPageContent;
+    private boolean readerPageTrial;
+    private int pendingPagedRestore = -1;
+    /** 上次分页使用的正文宽高；窗口尺寸变化时用它判断是否需要重新分页。 */
+    private int readerPageWidth = -1;
+    private int readerPageHeight = -1;
+
+    private static class ReaderPage {
+        int chapterIndex;
+        CharSequence text;
+        int start;
+        int end;
+    }
 
     private static class ReaderBlock {
         int index;
@@ -5147,6 +5226,7 @@ public class MainActivity extends Activity {
     /** 阅读页的「夜间 / 日间」按钮：切换全局深色，重建后回到当前阅读位置。 */
     private void toggleGlobalDarkFromReader() {
         boolean dark = !isDarkMode();
+        saveReaderPosition();
         prefs.edit().putBoolean("dark_mode", dark).apply();
         reopenReaderBook = book;
         reopenReaderIndex = currentIndex;
@@ -5224,6 +5304,9 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(bg);
         scroll.setBackgroundColor(bg);
         box.setBackgroundColor(bg);
+        if (readerPageHost != null) readerPageHost.setBackgroundColor(bg);
+        if (readerPageA != null) readerPageA.setTextColor(fg);
+        if (readerPageB != null) readerPageB.setTextColor(fg);
         for (int i = 0; i < box.getChildCount(); i++) {
             View child = box.getChildAt(i);
             if (child instanceof TextView) ((TextView) child).setTextColor(fg);
@@ -5240,7 +5323,8 @@ public class MainActivity extends Activity {
         TextView prog = root.findViewById(R.id.tv_progress);
         if (prog != null) prog.setTextColor(muted);
         for (int id : new int[]{R.id.btn_source, R.id.btn_small, R.id.btn_big,
-                R.id.btn_prev_chapter, R.id.btn_next_chapter, R.id.btn_reader_home}) {
+                R.id.btn_page_mode, R.id.btn_prev_chapter, R.id.btn_next_chapter,
+                R.id.btn_reader_home}) {
             TextView v = root.findViewById(id);
             v.setTextColor(fg);
         }
@@ -5274,9 +5358,434 @@ public class MainActivity extends Activity {
     }
 
     private void resizeReaderBlocks() {
+        if (readerHorizontalMode) {
+            int off = readerCurrentCharOffset();
+            if (readerPageContent != null && !readerPages.isEmpty()) {
+                pendingPagedRestore = off;
+                paginateCurrentPagedChapter();
+            } else if (readerPageCurrent != null) {
+                applyPagedText(readerPageCurrent, readerPageCurrent.getText());
+            }
+            return;
+        }
         for (ReaderBlock b : readerBlocks) {
             b.view.setTextSize(fontSize);
         }
+    }
+
+    // ------------------------------------------------------------ 左右翻页
+
+    private void attachPagedReader(final int chapterIndex, final int restoreChar) {
+        readerPageWidth = -1;
+        readerPageHeight = -1;
+        readerPageHost.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int left, int top, int right,
+                                                 int bottom, int oldLeft, int oldTop,
+                                                 int oldRight, int oldBottom) {
+                if (!readerHorizontalMode || page != PAGE_READ) return;
+                int w = readerPageA.getWidth()
+                        - readerPageA.getPaddingLeft() - readerPageA.getPaddingRight();
+                int h = readerPageA.getHeight()
+                        - readerPageA.getPaddingTop() - readerPageA.getPaddingBottom();
+                if (w <= 0 || h <= 0) return;
+                if (w == readerPageWidth && h == readerPageHeight) return;
+                if (readerPageContent == null || readerPages.isEmpty()) {
+                    readerPageWidth = w;
+                    readerPageHeight = h;
+                    return;
+                }
+                // 窗口 / 系统栏尺寸变化后重新按新高度分页，停在当前读到的那一页
+                pendingPagedRestore = readerCurrentCharOffset();
+                paginateCurrentPagedChapter();
+            }
+        });
+        readerPageHost.setOnTouchListener(new View.OnTouchListener() {
+            private float downX;
+            private float downY;
+            private long downTime;
+            private boolean moved;
+            private final int slop = ViewConfiguration.get(MainActivity.this)
+                    .getScaledTouchSlop();
+
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getX();
+                        downY = e.getY();
+                        downTime = System.currentTimeMillis();
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (Math.abs(e.getX() - downX) > slop
+                                || Math.abs(e.getY() - downY) > slop) {
+                            moved = true;
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP: {
+                        float dx = e.getX() - downX;
+                        float dy = e.getY() - downY;
+                        if (!moved && System.currentTimeMillis() - downTime < 500) {
+                            toggleReaderControls();
+                        } else if (Math.abs(dx) > dp(48)
+                                && Math.abs(dx) > Math.abs(dy)) {
+                            turnPagedPage(dx < 0 ? 1 : -1);
+                        }
+                        return true;
+                    }
+                }
+                return true;
+            }
+        });
+        openPagedChapter(chapterIndex, restoreChar);
+    }
+
+    /** 打开某一章的左右翻页视图；restore 为章节内字符位置。 */
+    private void openPagedChapter(final int chapterIndex, final int restore) {
+        if (book == null || chapterIndex < 0 || chapterIndex >= book.chapters.size()) return;
+        currentIndex = chapterIndex;
+        readerPageChapter = chapterIndex;
+        readerPages.clear();
+        readerPageIndex = 0;
+        readerPageContent = null;
+        readerPageTrial = false;
+        updateChapterNav();
+        showPagedLoading(chapterIndex);
+        updateSourceButton();
+        Api.Chapter ch = book.chapters.get(chapterIndex);
+        touchShelf(book.bookId, book.bookName, ch.order, ch.title);
+        final int token = readerToken;
+        fetchChapter(chapterIndex, new ContentCallback() {
+            @Override public void onContent(Api.Content c) {
+                if (token != readerToken || page != PAGE_READ || !readerHorizontalMode
+                        || readerPageChapter != chapterIndex) return;
+                readerPageContent = c;
+                readerPageTrial = c != null && c.trial;
+                pendingPagedRestore = restore;
+                paginateCurrentPagedChapter();
+            }
+        });
+    }
+
+    private void showPagedLoading(int chapterIndex) {
+        if (readerPageCurrent == null || book == null) return;
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        String title = book.chapters.get(chapterIndex).title;
+        sb.append(title);
+        sb.setSpan(new StyleSpan(Typeface.BOLD), 0, sb.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append("\n\n正在加载…");
+        applyPagedText(readerPageCurrent, sb);
+        readerPageCurrent.setVisibility(View.VISIBLE);
+        readerPageCurrent.setTranslationX(0);
+        if (readerPageIncoming != null) {
+            readerPageIncoming.setVisibility(View.GONE);
+            readerPageIncoming.setTranslationX(0);
+        }
+        updatePagedHeader(chapterIndex);
+    }
+
+    /** 按当前屏宽屏高把本章切成页；尺寸没准备好时等一帧再切。 */
+    private void paginateCurrentPagedChapter() {
+        if (!readerHorizontalMode || book == null || readerPageA == null) return;
+        final int chapterIndex = readerPageChapter;
+        final CharSequence full = buildPagedText(chapterIndex, readerPageContent);
+        final int width = readerPageA.getWidth()
+                - readerPageA.getPaddingLeft() - readerPageA.getPaddingRight();
+        final int height = readerPageA.getHeight()
+                - readerPageA.getPaddingTop() - readerPageA.getPaddingBottom();
+        if (width <= 0 || height <= 0) {
+            readerPageHost.post(new Runnable() {
+                @Override public void run() {
+                    if (page == PAGE_READ && readerHorizontalMode
+                            && readerPageChapter == chapterIndex) {
+                        paginateCurrentPagedChapter();
+                    }
+                }
+            });
+            return;
+        }
+        readerPageWidth = width;
+        readerPageHeight = height;
+        readerPages.clear();
+        readerPages.addAll(buildReaderPages(chapterIndex, full, width, height));
+        int target = pendingPagedRestore;
+        pendingPagedRestore = -1;
+        readerPageIndex = pageIndexForChar(target);
+        updatePagedHeader(chapterIndex);
+        displayPagedPage(false, 0);
+        saveReaderPosition();
+    }
+
+    /** 正文开头偶尔会重复一遍章节标题（部分书源原样返回），显示时去掉这行，避免重复。 */
+    private String bodyText(int chapterIndex, String text) {
+        if (text == null || text.isEmpty() || book == null
+                || chapterIndex < 0 || chapterIndex >= book.chapters.size()) {
+            return text;
+        }
+        int start = 0;
+        while (start < text.length() && isTitlePad(text.charAt(start))) start++;
+        int nl = text.indexOf('\n', start);
+        String first = (nl < 0 ? text.substring(start) : text.substring(start, nl)).trim();
+        String title = book.chapters.get(chapterIndex).title;
+        if (nl < 0 || !normTitle(first).equals(normTitle(title))) return text;
+        int body = nl + 1;
+        while (body < text.length() && isTitlePad(text.charAt(body))) body++;
+        return body < text.length() ? text.substring(body) : text;
+    }
+
+    private boolean isTitlePad(char c) {
+        return c == '\n' || c == '\r' || c == ' ' || c == '\u3000' || c == '\ufeff';
+    }
+
+    private String normTitle(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetterOrDigit(c)) sb.append(Character.toLowerCase(c));
+        }
+        return sb.toString();
+    }
+
+    private CharSequence buildPagedText(int chapterIndex, Api.Content c) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        String title = book.chapters.get(chapterIndex).title;
+        sb.append(title);
+        sb.setSpan(new StyleSpan(Typeface.BOLD), 0, sb.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append("\n\n");
+        if (c != null && c.text != null && !c.text.isEmpty()) {
+            sb.append(bodyText(chapterIndex, c.text));
+        } else {
+            sb.append("这一章加载失败。\n\n锁定章节在线只能试读；"
+                    + "可在签名页确认本机签名，或导入全本后阅读。");
+        }
+        return sb;
+    }
+
+    /**
+     * 用和阅读页 TextView 完全一致的排版参数测量整章，再按行切成页。
+     * 不能用裸的 StaticLayout：字体缩放、换行策略等只有 TextView 才和
+     * 真正显示时保持一致，否则切出来的页会比屏幕高、底部被裁掉。
+     */
+    private List<ReaderPage> buildReaderPages(int chapterIndex, CharSequence full,
+                                              int width, int height) {
+        List<ReaderPage> pages = new ArrayList<>();
+        TextView measure = new TextView(this);
+        measure.setTextSize(fontSize);
+        measure.setLineSpacing(dp(8), 1f);
+        measure.setIncludeFontPadding(false);
+        measure.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        measure.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+        measure.setText(full, TextView.BufferType.SPANNABLE);
+        int w = Math.max(1, width);
+        measure.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        measure.layout(0, 0, w, measure.getMeasuredHeight());
+        Layout layout = measure.getLayout();
+        if (layout == null) {
+            ReaderPage p = new ReaderPage();
+            p.chapterIndex = chapterIndex;
+            p.start = 0;
+            p.end = full.length();
+            p.text = full;
+            pages.add(p);
+            return pages;
+        }
+        int lines = layout.getLineCount();
+        int startLine = 0;
+        while (startLine < lines) {
+            int top = layout.getLineTop(startLine);
+            int endLine = startLine;
+            while (endLine + 1 < lines
+                    && layout.getLineBottom(endLine + 1) - top <= height) {
+                endLine++;
+            }
+            int start = layout.getLineStart(startLine);
+            int end = layout.getLineEnd(endLine);
+            if (end > start) {
+                ReaderPage p = new ReaderPage();
+                p.chapterIndex = chapterIndex;
+                p.start = start;
+                p.end = end;
+                p.text = full.subSequence(start, end);
+                pages.add(p);
+            }
+            startLine = endLine + 1;
+        }
+        if (pages.isEmpty()) {
+            ReaderPage p = new ReaderPage();
+            p.chapterIndex = chapterIndex;
+            p.start = 0;
+            p.end = full.length();
+            p.text = full;
+            pages.add(p);
+        }
+        return pages;
+    }
+
+    private void applyPagedText(TextView tv, CharSequence text) {
+        tv.setTextSize(fontSize);
+        tv.setLineSpacing(dp(8), 1f);
+        tv.setIncludeFontPadding(false);
+        tv.setTextColor(readerFgColor);
+        tv.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        tv.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+        tv.setText(text);
+    }
+
+    private void displayPagedPage(boolean animate, int direction) {
+        if (readerPages.isEmpty() || readerPageCurrent == null) return;
+        ReaderPage p = readerPages.get(Math.min(readerPageIndex,
+                readerPages.size() - 1));
+        updatePagedHeader(p.chapterIndex);
+        if (!animate) {
+            readerPageCurrent.setVisibility(View.VISIBLE);
+            readerPageCurrent.setTranslationX(0);
+            applyPagedText(readerPageCurrent, p.text);
+            if (readerPageIncoming != null) {
+                readerPageIncoming.setVisibility(View.GONE);
+                readerPageIncoming.setTranslationX(0);
+            }
+            return;
+        }
+        final TextView outgoing = readerPageCurrent;
+        final TextView incoming = readerPageIncoming;
+        applyPagedText(incoming, p.text);
+        incoming.setVisibility(View.VISIBLE);
+        float w = Math.max(1, incoming.getWidth());
+        incoming.setTranslationX(direction > 0 ? w : -w);
+        float outX = direction > 0 ? -outgoing.getWidth() : outgoing.getWidth();
+        incoming.animate().translationX(0).setDuration(180).start();
+        outgoing.animate().translationX(outX).setDuration(180)
+                .withEndAction(new Runnable() {
+                    @Override public void run() {
+                        outgoing.setVisibility(View.GONE);
+                        outgoing.setTranslationX(0);
+                    }
+                }).start();
+        readerPageCurrent = incoming;
+        readerPageIncoming = outgoing;
+    }
+
+    private void turnPagedPage(int direction) {
+        if (!readerHorizontalMode || book == null || readerPages.isEmpty()) return;
+        int next = readerPageIndex + direction;
+        if (next >= 0 && next < readerPages.size()) {
+            readerPageIndex = next;
+            displayPagedPage(true, direction);
+            saveReaderPosition();
+            return;
+        }
+        if (direction > 0) {
+            if (readerPageChapter + 1 < book.chapters.size()) {
+                openPagedChapter(readerPageChapter + 1, 0);
+            } else {
+                toast("已经是最后一章");
+            }
+        } else {
+            if (readerPageChapter > 0) {
+                openPagedChapter(readerPageChapter - 1, Integer.MAX_VALUE);
+            } else {
+                toast("已经是第一章");
+            }
+        }
+    }
+
+    private int pageIndexForChar(int charOffset) {
+        if (readerPages.isEmpty()) return 0;
+        if (charOffset <= 0) return 0;
+        for (int i = 0; i < readerPages.size(); i++) {
+            if (charOffset < readerPages.get(i).end) return i;
+        }
+        return readerPages.size() - 1;
+    }
+
+    private void updatePagedHeader(int chapterIndex) {
+        if (book == null || chapterIndex < 0 || chapterIndex >= book.chapters.size()) return;
+        if (readerHeader != null) {
+            readerHeader.setText(book.chapters.get(chapterIndex).title);
+        }
+        if (readerProgress != null) {
+            String text = (chapterIndex + 1) + " / " + book.chapters.size();
+            if (!readerPages.isEmpty()) {
+                int page = Math.min(readerPageIndex, readerPages.size() - 1) + 1;
+                text += " · 第 " + page + " / " + readerPages.size() + " 页";
+            }
+            readerProgress.setText(text);
+        }
+        updateReaderMeta();
+    }
+
+    private void showPageModePicker() {
+        boolean horizontal = isHorizontalModePref();
+        new AlertDialog.Builder(this)
+                .setTitle("翻页方式")
+                .setSingleChoiceItems(
+                        new String[]{"上下翻页（连续滚动）", "左右翻页"},
+                        horizontal ? 1 : 0,
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int which) {
+                                d.dismiss();
+                                setReaderPageMode(which == 1);
+                            }
+                        })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 原地切换翻页方式，保留当前章节和章节内位置。 */
+    private void setReaderPageMode(boolean horizontal) {
+        if (book == null || page != PAGE_READ) return;
+        if (horizontal == isHorizontalModePref()) return;
+        int charOffset = readerCurrentCharOffset();
+        saveReaderPosition();
+        prefs.edit().putString("reader_page_mode",
+                horizontal ? PAGE_MODE_HORIZONTAL : PAGE_MODE_VERTICAL).apply();
+        pendingRestoreOrder = book.chapters.get(currentIndex).order;
+        pendingRestoreOffset = 0;
+        pendingRestoreChar = charOffset;
+        showReader(currentIndex);
+    }
+
+    /** 当前阅读位置对应的章节内字符偏移（两种翻页方式通用）。 */
+    private int readerCurrentCharOffset() {
+        if (readerHorizontalMode) {
+            if (readerPages.isEmpty()) return 0;
+            return readerPages.get(Math.min(readerPageIndex,
+                    readerPages.size() - 1)).start;
+        }
+        if (readerScroll == null || readerBlocks.isEmpty()) return 0;
+        ReaderBlock top = topReaderBlock(readerScroll.getScrollY());
+        if (top == null || top.view.getLayout() == null) return 0;
+        int y = Math.max(0, readerScroll.getScrollY() - top.view.getTop()
+                - top.view.getPaddingTop());
+        Layout layout = top.view.getLayout();
+        int line = layout.getLineForVertical(y);
+        return layout.getLineStart(line);
+    }
+
+    /** 上下翻页模式下按字符位置恢复滚动。 */
+    private void restoreReaderCharOffset(final int charOffset) {
+        if (readerScroll == null || readerBlocks.isEmpty()) return;
+        final ScrollView scroll = readerScroll;
+        scroll.post(new Runnable() {
+            @Override public void run() {
+                if (page != PAGE_READ || readerBlocks.isEmpty()) return;
+                ReaderBlock top = topReaderBlock(0);
+                if (top == null) return;
+                Layout layout = top.view.getLayout();
+                if (layout == null) {
+                    scroll.postDelayed(this, 40);
+                    return;
+                }
+                int off = Math.max(0, Math.min(charOffset, top.view.length()));
+                int line = layout.getLineForOffset(off);
+                int y = top.view.getTop() + top.view.getPaddingTop()
+                        + layout.getLineTop(line);
+                scroll.scrollTo(0, Math.max(0, y));
+                updateReaderHeaderFromScroll(scroll.getScrollY());
+            }
+        });
     }
 
     /** 单击正文：显示 / 收起底部控制栏。 */
@@ -5326,7 +5835,7 @@ public class MainActivity extends Activity {
             sb.setSpan(new RelativeSizeSpan(1.15f), 0, sb.length(),
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             sb.append("\n\n");
-            sb.append(c.text);
+            sb.append(bodyText(b.index, c.text));
             b.view.setText(sb);
             b.view.setTextColor(readerFgColor);
         } else {
@@ -5338,7 +5847,21 @@ public class MainActivity extends Activity {
     }
 
     private void updateReaderMeta() {
-        if (readerMeta == null || readerBlocks.isEmpty()) return;
+        if (readerMeta == null) return;
+        if (readerHorizontalMode) {
+            if (readerPageContent == null) {
+                readerMeta.setText("");
+            } else if (readerPageTrial) {
+                readerMeta.setText("试读片段 · 约 " + readerPageContent.wordNumber + " 字");
+            } else if (readerPageContent.text != null) {
+                readerMeta.setText(readerPageContent.text.length() + " 字");
+            } else {
+                readerMeta.setText("");
+            }
+            updateSourceButton();
+            return;
+        }
+        if (readerBlocks.isEmpty()) return;
         ReaderBlock top = topReaderBlock(readerScroll == null ? 0 : readerScroll.getScrollY());
         if (top == null || top.content == null) {
             readerMeta.setText("");
@@ -5355,6 +5878,20 @@ public class MainActivity extends Activity {
         updateSourceButton();
     }
 
+    /** 阅读页「上一章 / 下一章」按钮的可用状态，跟随当前章节刷新。 */
+    private void updateChapterNav() {
+        if (page != PAGE_READ || book == null) return;
+        TextView prev = findViewById(R.id.btn_prev_chapter);
+        TextView next = findViewById(R.id.btn_next_chapter);
+        if (prev == null || next == null) return;
+        boolean hasPrev = currentIndex > 0;
+        boolean hasNext = currentIndex + 1 < book.chapters.size();
+        prev.setEnabled(hasPrev);
+        prev.setAlpha(hasPrev ? 1f : 0.3f);
+        next.setEnabled(hasNext);
+        next.setAlpha(hasNext ? 1f : 0.3f);
+    }
+
     /** 只有本书确实有锁定章、或当前章只拿到试读时，控制栏才显示「换源」。 */
     private void updateSourceButton() {
         if (page != PAGE_READ) return;
@@ -5366,7 +5903,10 @@ public class MainActivity extends Activity {
                 if (c.locked) { need = true; break; }
             }
         }
-        if (!need && readerScroll != null && !readerBlocks.isEmpty()) {
+        if (!need && readerHorizontalMode) {
+            need = readerPageTrial;
+        }
+        if (!need && !readerHorizontalMode && readerScroll != null && !readerBlocks.isEmpty()) {
             ReaderBlock top = topReaderBlock(readerScroll.getScrollY());
             need = top != null && top.content != null && top.content.trial;
         }
@@ -5397,6 +5937,7 @@ public class MainActivity extends Activity {
                             Math.max(0, scrollY - top.view.getTop()))
                     .putString("last_book", book.bookId).apply();
             touchShelf(book.bookId, book.bookName, ch.order, ch.title);
+            updateChapterNav();
         }
         if (readerProgress != null) {
             readerProgress.setText((currentIndex + 1) + " / " + book.chapters.size());
@@ -5404,16 +5945,36 @@ public class MainActivity extends Activity {
         updateReaderMeta();
     }
 
-    /** 记录当前读到的章节和章节内滚动位置，供下次打开时断点续读。 */
+    /** 记录当前读到的章节和章节内位置，供下次打开时断点续读。 */
     private void saveReaderPosition() {
-        if (page != PAGE_READ || book == null || readerScroll == null
-                || readerBlocks.isEmpty()) return;
+        if (page != PAGE_READ || book == null) return;
+        if (readerHorizontalMode) {
+            if (readerPages.isEmpty()) return;
+            ReaderPage p = readerPages.get(Math.min(readerPageIndex,
+                    readerPages.size() - 1));
+            prefs.edit()
+                    .putInt("pos_" + book.bookId,
+                            book.chapters.get(p.chapterIndex).order)
+                    .putInt("hoff_" + book.bookId, p.start)
+                    .putString("last_book", book.bookId)
+                    .apply();
+            return;
+        }
+        if (readerScroll == null || readerBlocks.isEmpty()) return;
         ReaderBlock top = topReaderBlock(readerScroll.getScrollY());
         if (top == null || top.index < 0 || top.index >= book.chapters.size()) return;
         int off = Math.max(0, readerScroll.getScrollY() - top.view.getTop());
+        int charOff = 0;
+        Layout layout = top.view.getLayout();
+        if (layout != null) {
+            int y = Math.max(0, readerScroll.getScrollY() - top.view.getTop()
+                    - top.view.getPaddingTop());
+            charOff = layout.getLineStart(layout.getLineForVertical(y));
+        }
         prefs.edit()
                 .putInt("pos_" + book.bookId, book.chapters.get(top.index).order)
                 .putInt("off_" + book.bookId, off)
+                .putInt("hoff_" + book.bookId, charOff)
                 .putString("last_book", book.bookId)
                 .apply();
     }

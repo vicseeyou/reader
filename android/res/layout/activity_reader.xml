@@ -21,6 +21,38 @@
             android:orientation="vertical" />
     </ScrollView>
 
+    <FrameLayout
+        android:id="@+id/reader_page_host"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/paper"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/reader_page_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:includeFontPadding="false"
+            android:paddingLeft="20dp"
+            android:paddingTop="10dp"
+            android:paddingRight="20dp"
+            android:paddingBottom="14dp"
+            android:textColor="@color/ink"
+            android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/reader_page_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:includeFontPadding="false"
+            android:paddingLeft="20dp"
+            android:paddingTop="10dp"
+            android:paddingRight="20dp"
+            android:paddingBottom="14dp"
+            android:textColor="@color/ink"
+            android:textSize="18sp" />
+    </FrameLayout>
+
     <LinearLayout
         android:id="@+id/reader_controls"
         android:layout_width="match_parent"
@@ -146,6 +178,16 @@
                 android:text="A+"
                 android:textColor="@color/ink"
                 android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/btn_page_mode"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="翻页"
+                android:textColor="@color/ink"
+                android:textSize="13sp" />
 
             <TextView
                 android:id="@+id/btn_bg"
