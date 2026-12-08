@@ -117,6 +117,17 @@
                 android:textSize="13sp" />
 
             <TextView
+                android:id="@+id/btn_source"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="换源"
+                android:textColor="@color/ink"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/btn_small"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"

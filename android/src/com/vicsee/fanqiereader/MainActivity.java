@@ -2147,7 +2147,6 @@ public class MainActivity extends Activity {
                             pendingRestoreOrder = prefs.getInt("pos_" + bookId, -1);
                             pendingRestoreOffset = prefs.getInt("off_" + bookId, 0);
                             showReader(savedChapterIndex(b, -1));
-                            maybeWarnLocked(b);
                         }
                     });
                 } catch (final Exception e) {
@@ -2166,37 +2165,6 @@ public class MainActivity extends Activity {
                 }
             }
         });
-    }
-
-    /**
-     * 番茄书里大量「锁定章」在网页接口只返回试读片段，看起来就像章节不全。
-     * 书一打开就说明白，并给一个换书源的入口，避免用户以为导入漏章。
-     */
-    private void maybeWarnLocked(final Api.Book b) {
-        if (b == null || b.chapters.isEmpty() || isWebImported(b.bookId)) return;
-        int locked = 0;
-        for (Api.Chapter c : b.chapters) {
-            if (c.locked) locked++;
-        }
-        if (locked < 5 || locked * 2 < b.chapters.size()) return;
-        if (prefs.getBoolean("locked_hint_" + b.bookId, false)) return;
-        prefs.edit().putBoolean("locked_hint_" + b.bookId, true).apply();
-
-        String extra = MobileApi.isReady()
-                ? "" : "\n\n本机签名现在不可用，锁定章只能拿到试读片段。";
-        new AlertDialog.Builder(this)
-                .setTitle("这本书大部分是付费章")
-                .setMessage("《" + b.bookName + "》共 " + b.chapters.size() + " 章，其中 "
-                        + locked + " 章是付费 / 锁定章。没购买时正文只有几十到一百多字的试读，"
-                        + "看起来就会像「章节不全」。" + extra
-                        + "\n\n可以换个书源搜同名书，一般能看全本。")
-                .setPositiveButton("换源找同名书", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        findAlternativeSource(b.bookName);
-                    }
-                })
-                .setNegativeButton("知道了", null)
-                .show();
     }
 
     /**
@@ -5033,7 +5001,14 @@ public class MainActivity extends Activity {
         readerBox = box;
         readerHeader = title;
         readerMeta = meta;
-        meta.setOnClickListener(new View.OnClickListener() {
+        readerProgress = progress;
+        readerBlocks.clear();
+        readerNextLoading = false;
+        readerPrevLoading = false;
+        readerControls.setAlpha(1f);
+        readerControls.setVisibility(readerControlsShown ? View.VISIBLE : View.GONE);
+
+        findViewById(R.id.btn_source).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (page == PAGE_READ && book != null) {
                     saveReaderPosition();
@@ -5041,12 +5016,7 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        readerProgress = progress;
-        readerBlocks.clear();
-        readerNextLoading = false;
-        readerPrevLoading = false;
-        readerControls.setAlpha(1f);
-        readerControls.setVisibility(readerControlsShown ? View.VISIBLE : View.GONE);
+        updateSourceButton();
 
         title.setText(ch.title);
         progress.setText((index + 1) + " / " + book.chapters.size());
@@ -5330,7 +5300,7 @@ public class MainActivity extends Activity {
         if (back != null) back.setTextColor(fg);
         TextView prog = root.findViewById(R.id.tv_progress);
         if (prog != null) prog.setTextColor(muted);
-        for (int id : new int[]{R.id.btn_small, R.id.btn_big,
+        for (int id : new int[]{R.id.btn_source, R.id.btn_small, R.id.btn_big,
                 R.id.btn_prev_chapter, R.id.btn_next_chapter, R.id.btn_reader_home}) {
             TextView v = root.findViewById(id);
             v.setTextColor(fg);
@@ -5433,15 +5403,35 @@ public class MainActivity extends Activity {
         ReaderBlock top = topReaderBlock(readerScroll == null ? 0 : readerScroll.getScrollY());
         if (top == null || top.content == null) {
             readerMeta.setText("");
+            updateSourceButton();
             return;
         }
         if (top.content.trial) {
-            readerMeta.setText("试读片段 · 约 " + top.content.wordNumber + " 字 · 换源找全本");
+            readerMeta.setText("试读片段 · 约 " + top.content.wordNumber + " 字");
         } else if (top.content.text != null) {
             readerMeta.setText(top.content.text.length() + " 字");
         } else {
             readerMeta.setText("");
         }
+        updateSourceButton();
+    }
+
+    /** 只有本书确实有锁定章、或当前章只拿到试读时，控制栏才显示「换源」。 */
+    private void updateSourceButton() {
+        if (page != PAGE_READ) return;
+        View btn = findViewById(R.id.btn_source);
+        if (btn == null) return;
+        boolean need = false;
+        if (book != null) {
+            for (Api.Chapter c : book.chapters) {
+                if (c.locked) { need = true; break; }
+            }
+        }
+        if (!need && readerScroll != null && !readerBlocks.isEmpty()) {
+            ReaderBlock top = topReaderBlock(readerScroll.getScrollY());
+            need = top != null && top.content != null && top.content.trial;
+        }
+        btn.setVisibility(need ? View.VISIBLE : View.GONE);
     }
 
     private ReaderBlock topReaderBlock(int scrollY) {
