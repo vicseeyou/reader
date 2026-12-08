@@ -10,45 +10,6 @@
     android:paddingBottom="5dp">
 
     <LinearLayout
-        android:id="@+id/shelf_actions"
-        android:layout_width="216dp"
-        android:layout_height="96dp"
-        android:layout_gravity="right|center_vertical"
-        android:background="@color/paper"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/btn_shelf_rename"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:text="改名"
-            android:textColor="@color/ink"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/btn_shelf_export"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:text="导出"
-            android:textColor="@color/accent_deep"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/btn_shelf_delete"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:text="移除"
-            android:textColor="@color/danger"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <LinearLayout
         android:id="@+id/shelf_content"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

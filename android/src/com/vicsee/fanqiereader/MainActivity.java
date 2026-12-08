@@ -202,16 +202,12 @@ public class MainActivity extends Activity {
     private LinearLayout shelfSelectBar;
     private TextView shelfSelectDelete;
 
-    // 书架下拉更新 / 左滑操作
-    private static final int SHELF_ACTION_WIDTH_DP = 216;
-    private int openShelfPos = -1;
+    // 书架下拉更新（横向滑动直接吞掉，避免误当成点按打开书）
     private float shelfDownX;
     private float shelfDownY;
     private boolean shelfHorizontal;
+    private boolean shelfSwiped;
     private boolean shelfPulling;
-    private int shelfSwipePos = -1;
-    private int shelfTapPos = -1;
-    private boolean shelfMoved;
     private int shelfTouchSlop;
     private volatile boolean shelfUpdating;
     private volatile boolean shelfUpdateCancel;
@@ -476,7 +472,6 @@ public class MainActivity extends Activity {
 
         shelfAdapter = new ShelfAdapter();
         list.setAdapter(shelfAdapter);
-        openShelfPos = -1;
         shelfTouchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         list.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
             @Override
@@ -486,10 +481,6 @@ public class MainActivity extends Activity {
                     if (position >= 0 && position < shelfBooks.size()) {
                         toggleShelfSelected(shelfBooks.get(position).bookId);
                     }
-                    return;
-                }
-                if (openShelfPos >= 0) {
-                    closeOpenShelfRow();
                     return;
                 }
                 if (shelfUpdating) {
@@ -505,8 +496,14 @@ public class MainActivity extends Activity {
             public boolean onItemLongClick(android.widget.AdapterView<?> p, View v,
                                            int position, long id) {
                 if (position < 0 || position >= shelfBooks.size()) return false;
+                // 横向滑动会被 OnTouchListener 吞掉，但 ListView 的长按计时器仍可能补发一次，
+                // 这里用标记把这种误触过滤掉，真正按住不动才会弹菜单。
+                if (shelfSwiped) {
+                    shelfSwiped = false;
+                    return true;
+                }
                 if (shelfSelectMode) return true;
-                enterShelfSelect(shelfBooks.get(position).bookId);
+                showShelfItemMenu(shelfBooks.get(position));
                 return true;
             }
         });
@@ -527,9 +524,6 @@ public class MainActivity extends Activity {
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(AbsListView view, int scrollState) {
-                if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
-                    closeOpenShelfRow();
-                }
             }
 
             @Override
@@ -904,61 +898,47 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ 书架手势 / 整体更新
 
-    /** 书架列表触摸：左滑露出操作，右侧点按执行，顶部下拉触发整体更新。 */
+    /** 书架列表触摸：顶部下拉触发整体更新；横向滑动直接吞掉，不误触打开书。 */
     private boolean handleShelfTouch(ListView list, MotionEvent e) {
-        // 多选模式下不响应左滑 / 下拉，点按交给 ListView 做勾选
+        // 多选模式下不响应下拉，点按交给 ListView 做勾选
         if (shelfSelectMode) return false;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 shelfDownX = e.getX();
                 shelfDownY = e.getY();
                 shelfHorizontal = false;
+                shelfSwiped = false;
                 shelfPulling = false;
-                shelfSwipePos = -1;
-                shelfTapPos = list.pointToPosition((int) shelfDownX, (int) shelfDownY);
-                shelfMoved = false;
                 return false;
             case MotionEvent.ACTION_MOVE: {
                 float dx = e.getX() - shelfDownX;
                 float dy = e.getY() - shelfDownY;
-                if (!shelfMoved && (Math.abs(dx) > shelfTouchSlop
+                if (!shelfHorizontal && !shelfPulling
+                        && (Math.abs(dx) > shelfTouchSlop
                         || Math.abs(dy) > shelfTouchSlop)) {
-                    shelfMoved = true;
-                }
-                if (!shelfHorizontal && !shelfPulling) {
                     if (Math.abs(dx) > shelfTouchSlop
                             && Math.abs(dx) > Math.abs(dy) * 1.2f) {
+                        // 书架已取消左滑操作，横向手势不再做事
                         shelfHorizontal = true;
-                        shelfSwipePos = shelfTapPos;
-                        if (shelfSwipePos < 0) {
-                            shelfHorizontal = false;
-                        } else if (openShelfPos >= 0 && openShelfPos != shelfSwipePos) {
-                            closeOpenShelfRow();
-                        }
+                        shelfSwiped = true;
+                        list.cancelLongPress();
+                    } else if (dy > 0 && !shelfUpdating && isListAtTop(list)) {
+                        shelfPulling = true;
+                        list.cancelLongPress();
                     } else if (Math.abs(dy) > shelfTouchSlop) {
-                        if (dy > 0 && !shelfUpdating && isListAtTop(list)) {
-                            shelfPulling = true;
-                        } else {
-                            return false;
-                        }
+                        return false;
                     }
-                }
-                if (shelfHorizontal) {
-                    moveShelfRow(list, dx);
-                    return true;
                 }
                 if (shelfPulling) {
                     showPullHint(dy);
                     return false;
                 }
-                return false;
+                return shelfHorizontal;
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
                 if (shelfHorizontal) {
-                    finishShelfSwipe(list);
                     shelfHorizontal = false;
-                    shelfSwipePos = -1;
                     return true;
                 }
                 if (shelfPulling) {
@@ -970,39 +950,10 @@ public class MainActivity extends Activity {
                     }
                     return true;
                 }
-                // 点按：操作区点击 / 点别处收起
-                if (openShelfPos >= 0) {
-                    if (!shelfMoved && e.getActionMasked() == MotionEvent.ACTION_UP
-                            && shelfTapPos == openShelfPos) {
-                        int max = dp(SHELF_ACTION_WIDTH_DP);
-                        float right = list.getWidth() - max;
-                        if (e.getX() >= right && openShelfPos < shelfBooks.size()) {
-                            int idx = (int) ((e.getX() - right) / (max / 3f));
-                            if (idx < 0) idx = 0;
-                            if (idx > 2) idx = 2;
-                            onShelfAction(shelfBooks.get(openShelfPos), idx);
-                            return true;
-                        }
-                    }
-                    closeOpenShelfRow();
-                    return true;
-                }
                 return false;
             }
         }
         return false;
-    }
-
-    /** 左滑后露出的三个操作：0 改名 / 1 导出 / 2 移除（更新统一走书架下拉）。 */
-    private void onShelfAction(final ShelfBook s, int index) {
-        closeOpenShelfRow();
-        if (index == 0) {
-            showRenameDialog(s);
-        } else if (index == 1) {
-            exportBookTxt(s);
-        } else {
-            confirmRemoveShelf(s);
-        }
     }
 
     /** 单本更新：留在书架后台补齐新章节。 */
@@ -1060,55 +1011,6 @@ public class MainActivity extends Activity {
         if (list.getFirstVisiblePosition() != 0) return false;
         View child = list.getChildAt(0);
         return child == null || child.getTop() >= list.getPaddingTop() - 1;
-    }
-
-    private void moveShelfRow(ListView list, float dx) {
-        if (shelfSwipePos < 0) return;
-        View child = list.getChildAt(shelfSwipePos - list.getFirstVisiblePosition());
-        if (child == null) return;
-        View content = child.findViewById(R.id.shelf_content);
-        if (content == null) return;
-        int max = dp(SHELF_ACTION_WIDTH_DP);
-        float base = shelfSwipePos == openShelfPos ? -max : 0;
-        float tx = base + dx;
-        if (tx > 0) tx = 0;
-        if (tx < -max) tx = -max;
-        content.setTranslationX(tx);
-    }
-
-    private void finishShelfSwipe(ListView list) {
-        if (shelfSwipePos < 0) return;
-        View child = list.getChildAt(shelfSwipePos - list.getFirstVisiblePosition());
-        if (child == null) return;
-        View content = child.findViewById(R.id.shelf_content);
-        if (content == null) return;
-        int max = dp(SHELF_ACTION_WIDTH_DP);
-        boolean wasOpen = shelfSwipePos == openShelfPos;
-        boolean open = content.getTranslationX() < -max / 2f;
-        content.animate().translationX(open ? -max : 0).setDuration(140).start();
-        if (open) {
-            openShelfPos = shelfSwipePos;
-        } else if (wasOpen) {
-            openShelfPos = -1;
-        }
-    }
-
-    private void closeOpenShelfRow() {
-        if (openShelfPos < 0 || shelfAdapter == null) {
-            openShelfPos = -1;
-            return;
-        }
-        ListView list = findViewById(R.id.list_shelf);
-        if (list != null) {
-            View child = list.getChildAt(openShelfPos - list.getFirstVisiblePosition());
-            if (child != null) {
-                View content = child.findViewById(R.id.shelf_content);
-                if (content != null) {
-                    content.animate().translationX(0).setDuration(120).start();
-                }
-            }
-        }
-        openShelfPos = -1;
     }
 
     private void showPullHint(float dy) {
@@ -5875,20 +5777,30 @@ public class MainActivity extends Activity {
         saveShelf(list);
     }
 
-    private void removeShelf(String bookId) {
-        List<ShelfBook> list = loadShelf();
-        for (int i = list.size() - 1; i >= 0; i--) {
-            if (bookId.equals(list.get(i).bookId)) list.remove(i);
-        }
-        saveShelf(list);
-        setPrivate(bookId, false);
+    // ------------------------------------------------------- 书架长按 / 多选删除
+
+    /** 长按一本书：改名 / 导出 / 进入多选删除。 */
+    private void showShelfItemMenu(final ShelfBook s) {
+        new AlertDialog.Builder(this)
+                .setTitle("《" + shelfDisplayName(s) + "》")
+                .setItems(new String[]{"改名", "导出", "多选删除"},
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int which) {
+                                if (which == 0) {
+                                    showRenameDialog(s);
+                                } else if (which == 1) {
+                                    exportBookTxt(s);
+                                } else {
+                                    enterShelfSelect(s.bookId);
+                                }
+                            }
+                        })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    // ------------------------------------------------------- 书架多选删除
-
-    /** 长按一本书进入多选，并把按到的那本直接选上。 */
+    /** 进入多选，并把按到的那本直接选上。 */
     private void enterShelfSelect(String bookId) {
-        closeOpenShelfRow();
         shelfSelectMode = true;
         shelfSelected.clear();
         if (bookId != null && !bookId.isEmpty()) shelfSelected.add(bookId);
@@ -6105,25 +6017,6 @@ public class MainActivity extends Activity {
         return done;
     }
 
-    private void confirmRemoveShelf(final ShelfBook s) {
-        new AlertDialog.Builder(this)
-                .setTitle("移除《" + shelfDisplayName(s) + "》")
-                .setItems(new String[]{"仅移出书架", "移出并删除本机缓存"},
-                        new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface d, int which) {
-                                if (which == 1) {
-                                    downloadCancelled.add(s.bookId);
-                                    deleteBookLocal(s.bookId);
-                                }
-                                removeShelf(s.bookId);
-                                toast(which == 1 ? "已移出书架并删除缓存" : "已移出书架");
-                                showShelf();
-                            }
-                        })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
     private void deleteBookLocal(String bookId) {
         ImportTask delTask = findImportTask(bookId);
         if (delTask != null) {
@@ -6182,9 +6075,6 @@ public class MainActivity extends Activity {
             TextView name = view.findViewById(R.id.tv_shelf_name);
             TextView progress = view.findViewById(R.id.tv_shelf_progress);
             TextView local = view.findViewById(R.id.tv_shelf_local);
-            TextView del = view.findViewById(R.id.btn_shelf_delete);
-            TextView rename = view.findViewById(R.id.btn_shelf_rename);
-            TextView export = view.findViewById(R.id.btn_shelf_export);
             TextView newHint = view.findViewById(R.id.tv_shelf_new);
             TextView check = view.findViewById(R.id.tv_shelf_check);
             View content = view.findViewById(R.id.shelf_content);
@@ -6192,8 +6082,7 @@ public class MainActivity extends Activity {
             ImageView cover = view.findViewById(R.id.iv_shelf_cover);
             TextView coverLetter = view.findViewById(R.id.tv_cover_letter);
 
-            content.setTranslationX(shelfSelectMode ? 0
-                    : (i == openShelfPos ? -dp(SHELF_ACTION_WIDTH_DP) : 0));
+            content.setTranslationX(0);
             String display = shelfDisplayName(s);
             name.setText("《" + display + "》");
             coverLetter.setText(coverLetter(display));
@@ -6258,11 +6147,6 @@ public class MainActivity extends Activity {
                 check.setText("");
                 content.setBackgroundResource(R.drawable.bg_soft);
             }
-            // 操作区不挂点击事件：触摸统一交给书架手势处理，
-            // 否则隐藏的操作按钮会抢走滑动事件。
-            del.setClickable(false);
-            rename.setClickable(false);
-            export.setClickable(false);
             return view;
         }
     }
@@ -6976,10 +6860,6 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (page == PAGE_HOME && shelfSelectMode) {
             exitShelfSelect();
-            return;
-        }
-        if (page == PAGE_HOME && openShelfPos >= 0) {
-            closeOpenShelfRow();
             return;
         }
         if (page == PAGE_READ) {
