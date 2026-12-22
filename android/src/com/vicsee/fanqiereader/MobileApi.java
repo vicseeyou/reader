@@ -58,7 +58,49 @@ public final class MobileApi {
     private static JSONObject device;
     private static String aesKey;
 
+    /** 服务端签名请求最小间隔：连续批量抓章太快会被识别成风控并返回空响应。 */
+    private static final long SIGN_MIN_GAP_MS = 1800L;
+    /** 换设备的最小间隔：拒绝时不能每次重试都注册新设备，否则会把注册接口也撞限流。 */
+    private static final long ROTATE_COOLDOWN_MS = 45_000L;
+    private static long lastSignedCallAt;
+
+    /** 服务端限流 / 风控 / 拒绝访问。上层应停一下或换设备重试，而不是逐章猛撞。 */
+    public static class RateLimitException extends IOException {
+        public RateLimitException(String msg) {
+            super(msg);
+        }
+    }
+
     private MobileApi() {}
+
+    private static void throttleSignedCall() {
+        long wait;
+        synchronized (LOCK) {
+            long now = System.nanoTime() / 1_000_000L;
+            long gap = SIGN_MIN_GAP_MS + (now % 257);
+            long next = lastSignedCallAt + gap;
+            wait = next > now ? next - now : 0L;
+            lastSignedCallAt = Math.max(now, next);
+        }
+        if (wait > 0) {
+            try {
+                Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    public static boolean isRateLimited(Throwable e) {
+        if (e == null) return false;
+        if (e instanceof RateLimitException) return true;
+        String m = e.getMessage();
+        if (m == null) return false;
+        return m.contains("响应为空") || m.contains("响应体为空")
+                || m.contains("ILLEGAL_ACCESS") || m.contains("code=110")
+                || m.contains("被拒") || m.contains("设备注册没拿到")
+                || m.contains("设备注册 HTTP 429");
+    }
 
     public static void init(Context context) {
         appCtx = context.getApplicationContext();
@@ -73,6 +115,30 @@ public final class MobileApi {
         }
         // 触发 NativeSigner 静态块，加载失败时 isReady() 返回 false
         NativeSigner.isLoaded();
+        pruneStaleKeys();
+    }
+
+    /** 只保留当前设备对应的密钥，清掉旧版本反复换设备留下的 mobile_key_*。 */
+    private static void pruneStaleKeys() {
+        try {
+            SharedPreferences p = prefs();
+            String did = "";
+            String raw = p.getString("mobile_device", "");
+            if (raw != null && !raw.isEmpty()) {
+                did = new JSONObject(raw).optString("device_id", "");
+            }
+            String keep = did == null || did.isEmpty() ? "" : "mobile_key_" + did;
+            SharedPreferences.Editor ed = null;
+            for (String k : new ArrayList<>(p.getAll().keySet())) {
+                if (!k.startsWith("mobile_key_")) continue;
+                if (!k.equals(keep)) {
+                    if (ed == null) ed = p.edit();
+                    ed.remove(k);
+                }
+            }
+            if (ed != null) ed.apply();
+        } catch (Exception ignored) {
+        }
     }
 
     public static boolean isReady() {
@@ -94,10 +160,7 @@ public final class MobileApi {
     /** 清掉设备与密钥，下次取正文时重新注册。 */
     public static void resetDevice() {
         synchronized (LOCK) {
-            SharedPreferences p = prefs();
-            p.edit().remove("mobile_device").apply();
-            device = null;
-            aesKey = null;
+            rotateDevice();
         }
     }
 
@@ -203,25 +266,31 @@ public final class MobileApi {
                 try {
                     key = registerKey();
                 } catch (IOException denied) {
-                    rotateDevice();
-                    key = registerKey();
+                    if (isAccessDenied(denied)) {
+                        RateLimitException still = limitOrRotate(denied, bookId,
+                                chapters, decoder, res);
+                        if (still != null) throw still;
+                        return res;
+                    }
+                    throw denied;
                 }
             }
             try {
                 fetchBatch(bookId, chapters, key, decoder, res);
             } catch (IOException first) {
                 if (isAccessDenied(first)) {
-                    // 服务端按设备限流/风控：换一台新设备重试
-                    rotateDevice();
-                    key = registerKey();
-                    fetchBatch(bookId, chapters, key, decoder, res);
-                } else {
-                    // 缓存的 key 可能已失效，重新注册一次
-                    aesKey = null;
-                    prefs().edit().remove("mobile_key_" + did).apply();
-                    key = registerKey();
-                    fetchBatch(bookId, chapters, key, decoder, res);
+                    // 服务端按设备/频率风控：换一台新设备重试，但必须有冷却时间，
+                    // 不能每失败一次就注册一台新设备（会把注册接口也撞进黑名单）。
+                    RateLimitException still = limitOrRotate(first, bookId,
+                            chapters, decoder, res);
+                    if (still != null) throw still;
+                    return res;
                 }
+                // 缓存的 key 可能已失效，重新注册一次
+                aesKey = null;
+                prefs().edit().remove("mobile_key_" + did).apply();
+                key = registerKey();
+                fetchBatch(bookId, chapters, key, decoder, res);
             }
         }
         // 服务端没返回的也算缺章
@@ -236,17 +305,67 @@ public final class MobileApi {
     }
 
     private static boolean isAccessDenied(Exception e) {
+        if (e instanceof RateLimitException) return true;
         String m = e == null ? null : e.getMessage();
         if (m == null) return false;
         return m.contains("110")
                 || m.contains("ILLEGAL_ACCESS")
                 || m.contains("响应为空")
+                || m.contains("响应体为空")
                 || m.contains("被拒")
                 || m.contains("正文为空");
     }
 
+    /**
+     * 遇到服务端拒绝 / 限流：冷却时间外只换一台设备重试一次；
+     * 冷却时间内或换设备后仍被拒，直接抛 RateLimitException 让上层暂停并稍后续传。
+     */
+    private static RateLimitException limitOrRotate(IOException first,
+                                                    String bookId,
+                                                    List<Api.Chapter> chapters,
+                                                    PuaDecoder decoder,
+                                                    BatchResult res) throws Exception {
+        if (!canRotateNow()) {
+            return new RateLimitException(rateLimitMessage(first));
+        }
+        rotateDevice();
+        try {
+            String key = registerKey();
+            fetchBatch(bookId, chapters, key, decoder, res);
+            return null;
+        } catch (IOException second) {
+            if (isAccessDenied(second) || second instanceof RateLimitException) {
+                return new RateLimitException(rateLimitMessage(second));
+            }
+            throw second;
+        }
+    }
+
+    private static String rateLimitMessage(IOException e) {
+        String m = e == null ? "" : e.getMessage();
+        if (m != null && m.contains("设备注册")) return m;
+        return m == null || m.isEmpty()
+                ? "番茄服务端限流，请稍后再试"
+                : "番茄服务端限流（" + m + "），请稍后再试";
+    }
+
+    private static boolean canRotateNow() {
+        SharedPreferences p = prefs();
+        long now = System.currentTimeMillis();
+        long last = p.getLong("mobile_rotate_at", 0L);
+        if (last > 0 && now >= last && now - last < ROTATE_COOLDOWN_MS) return false;
+        p.edit().putLong("mobile_rotate_at", now).apply();
+        return true;
+    }
+
     private static void rotateDevice() {
-        prefs().edit().remove("mobile_device").apply();
+        SharedPreferences p = prefs();
+        SharedPreferences.Editor ed = p.edit();
+        ed.remove("mobile_device");
+        for (String k : new ArrayList<>(p.getAll().keySet())) {
+            if (k.startsWith("mobile_key_")) ed.remove(k);
+        }
+        ed.apply();
         device = null;
         aesKey = null;
     }
@@ -315,6 +434,9 @@ public final class MobileApi {
                 resp = request("GET", "/reading/bookapi/search/page/v1/", extra, null);
             } catch (IOException first) {
                 if (!isAccessDenied(first)) throw first;
+                if (!canRotateNow()) {
+                    throw new RateLimitException(rateLimitMessage(first));
+                }
                 rotateDevice();
                 resp = request("GET", "/reading/bookapi/search/page/v1/", extra, null);
             }
@@ -453,6 +575,9 @@ public final class MobileApi {
             resp = request("GET", "/reading/bookapi/bookmall/homepage/v1/", null, null);
         } catch (IOException first) {
             if (!isAccessDenied(first)) throw first;
+            if (!canRotateNow()) {
+                throw new RateLimitException(rateLimitMessage(first));
+            }
             rotateDevice();
             resp = request("GET", "/reading/bookapi/bookmall/homepage/v1/", null, null);
         }
@@ -765,11 +890,16 @@ public final class MobileApi {
             int code = c.getResponseCode();
             byte[] raw = readAll(code == 200 ? c.getInputStream() : c.getErrorStream());
             String text = new String(maybeGunzip(raw), StandardCharsets.UTF_8);
-            if (code != 200) throw new IOException("设备注册 HTTP " + code + "：" + head(text));
+            if (code != 200) {
+                if (code == 429 || code == 403) {
+                    throw new RateLimitException("设备注册 HTTP " + code + "：" + head(text));
+                }
+                throw new IOException("设备注册 HTTP " + code + "：" + head(text));
+            }
             JSONObject root = new JSONObject(text);
             String did = root.optString("device_id");
             if (did.isEmpty() || did.equals("0")) {
-                throw new IOException("设备注册没拿到 device_id：" + head(text));
+                throw new RateLimitException("设备注册被拒（device_id=0），可能请求过于频繁");
             }
             d.put("device_id", did);
             d.put("install_id", root.optString("install_id"));
@@ -848,6 +978,7 @@ public final class MobileApi {
         base.put("x-tt-store-region-src", "did");
         if (body != null) base.put("Content-Type", "application/json");
 
+        throttleSignedCall();
         Map<String, String> sig = signHeaders(url, base);
         base.putAll(sig);
 
@@ -870,8 +1001,15 @@ public final class MobileApi {
             int code = c.getResponseCode();
             byte[] raw = readAll(code == 200 ? c.getInputStream() : c.getErrorStream());
             String text = new String(maybeGunzip(raw), StandardCharsets.UTF_8);
-            if (code != 200) throw new IOException("HTTP " + code + "：" + head(text));
-            if (text.isEmpty()) throw new IOException("HTTP 200 但响应为空（签名或设备被拒）");
+            if (code != 200) {
+                if (code == 429 || code == 403) {
+                    throw new RateLimitException("HTTP " + code + "：" + head(text));
+                }
+                throw new IOException("HTTP " + code + "：" + head(text));
+            }
+            if (text.isEmpty()) {
+                throw new RateLimitException("HTTP 200 但响应为空（签名或设备被拒/限流）");
+            }
             return new JSONObject(text);
         } finally {
             c.disconnect();
@@ -948,7 +1086,15 @@ public final class MobileApi {
                 new IvParameterSpec(Arrays.copyOfRange(keyBlob, 0, 16)));
         byte[] decrypted = dec.doFinal(keyBlob, 16, keyBlob.length - 16);
         aesKey = hex(Arrays.copyOfRange(decrypted, 0, 16));
-        prefs().edit().putString("mobile_key_" + did, aesKey).apply();
+        SharedPreferences p = prefs();
+        SharedPreferences.Editor ed = p.edit();
+        ed.putString("mobile_key_" + did, aesKey);
+        for (String k : new ArrayList<>(p.getAll().keySet())) {
+            if (k.startsWith("mobile_key_") && !k.equals("mobile_key_" + did)) {
+                ed.remove(k);
+            }
+        }
+        ed.apply();
         return aesKey;
     }
 
@@ -969,7 +1115,12 @@ public final class MobileApi {
         JSONObject resp = request("GET", "/reading/reader/batch_full/v", extra, null);
         int code = resp.optInt("code", -1);
         if (code != 0) {
-            throw new IOException("正文接口 code=" + code + " " + resp.optString("message"));
+            String msg = resp.optString("message");
+            if (code == 110 || "ILLEGAL_ACCESS".equals(msg)) {
+                throw new RateLimitException("正文接口拒绝访问（code=" + code
+                        + " " + msg + "）");
+            }
+            throw new IOException("正文接口 code=" + code + " " + msg);
         }
         JSONObject data = resp.optJSONObject("data");
         if (data == null) {

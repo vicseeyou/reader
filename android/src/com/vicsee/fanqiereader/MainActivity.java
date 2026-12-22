@@ -831,8 +831,10 @@ public class MainActivity extends Activity {
             return;
         }
         final List<Integer> orders = new ArrayList<>(task.failedOrders);
+        prefs.edit().remove("autoresume_" + task.bookId).apply();
         task.state = "running";
         task.cancelled = false;
+        task.userStopped = false;
         persistImportTasks();
         refreshInfoTasks();
 
@@ -845,9 +847,77 @@ public class MainActivity extends Activity {
                 }
                 final Map<Integer, Api.Chapter> byOrder = new HashMap<>();
                 for (Api.Chapter c : b.chapters) byOrder.put(c.order, c);
-                // 网页书要用网页抓取，番茄书用本机签名
-                WebImport.Source webSrc = "web".equals(task.kind)
-                        ? loadWebSource(task.bookId) : null;
+                task.total = b.chapters.size();
+
+                if ("fanqie".equals(task.kind)) {
+                    int ok = 0;
+                    List<Api.Chapter> locked = new ArrayList<>();
+                    List<Api.Chapter> free = new ArrayList<>();
+                    for (int order : orders) {
+                        if (task.cancelled) break;
+                        Api.Chapter ch = byOrder.get(order);
+                        if (ch == null) continue;
+                        Api.Content cached = readChapterCache(task.bookId, order);
+                        // 缓存里只有试读、而这台机器能签名时，说明该重取
+                        if (cached != null && (!cached.trial || !MobileApi.isReady())) {
+                            task.failedOrders.remove(order);
+                            ok++;
+                            continue;
+                        }
+                        if (ch.locked) locked.add(ch);
+                        else free.add(ch);
+                    }
+                    for (Api.Chapter ch : free) {
+                        if (task.cancelled) break;
+                        try {
+                            Api.Content c = Api.chapter(ch.itemId, decoder);
+                            if (c != null && c.text != null && !c.text.isEmpty()) {
+                                writeChapterCache(task.bookId, ch.order, c);
+                                if (!c.trial) {
+                                    memCache.put(task.bookId + ":" + ch.order, c);
+                                    task.failedOrders.remove(ch.order);
+                                    ok++;
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                        sleepQuietly(200);
+                    }
+                    boolean rateLimited = false;
+                    if (!locked.isEmpty() && MobileApi.isReady()) {
+                        LockedFetchResult lr = fetchLockedChapters(task.bookId, locked,
+                                task.failedOrders,
+                                new StopCheck() {
+                                    @Override public boolean stopped() {
+                                        return task.cancelled;
+                                    }
+                                },
+                                new LockedProgress() {
+                                    @Override public void onProgress(int lockedOk,
+                                                                     int lockedFail) {
+                                        task.done = Math.min(task.total,
+                                                cachedChapterCount(task.bookId));
+                                        persistImportTasks();
+                                    }
+                                });
+                        ok += lr.ok;
+                        rateLimited = lr.rateLimited;
+                    }
+                    int left = task.failedOrders.size();
+                    if (rateLimited) {
+                        finishImportTask(task, "paused",
+                                "番茄临时限流：还缺 " + left + " 章，稍后自动继续");
+                        scheduleFanqieAutoResume(task.bookId);
+                    } else {
+                        finishImportTask(task, left == 0 ? "done" : "failed",
+                                left == 0 ? "缺章已补齐 " + ok + " 章"
+                                        : "补抓了 " + ok + " 章，还缺 " + left + " 章");
+                    }
+                    return;
+                }
+
+                // 网页书要用网页抓取
+                WebImport.Source webSrc = loadWebSource(task.bookId);
                 // 网页书的章号就是目录里的顺序（从 1 开始）
                 Map<Integer, String> webUrlByOrder = new HashMap<>();
                 if (webSrc != null) {
@@ -861,48 +931,31 @@ public class MainActivity extends Activity {
                     Api.Chapter ch = byOrder.get(order);
                     if (ch == null) continue;
                     Api.Content cached = readChapterCache(task.bookId, order);
-                    // 缓存里只有试读、而这台机器能签名时，说明该重取
                     if (cached != null && (!cached.trial || !MobileApi.isReady())) {
                         task.failedOrders.remove(order);
                         ok++;
                         continue;
                     }
                     Api.Content c = null;
-                    if (webSrc != null) {
-                        // 网页书：按章号找到源地址再抓（重试 3 次）
-                        String url = webUrlByOrder.get(order);
-                        for (int attempt = 0; attempt < 3 && c == null; attempt++) {
-                            if (attempt > 0) sleepQuietly(600);
-                            if (url == null || url.isEmpty()) break;
-                            try {
-                                String text = fetchImportText(task.bookId, url);
-                                if (text != null && !text.isEmpty()) {
-                                    c = new Api.Content();
-                                    c.title = ch.title;
-                                    c.text = text;
-                                    c.wordNumber = text.length();
-                                    c.trial = false;
-                                }
-                            } catch (Exception ignored) {
+                    // 网页书：按章号找到源地址再抓（重试 3 次）
+                    String url = webUrlByOrder.get(order);
+                    for (int attempt = 0; attempt < 3 && c == null; attempt++) {
+                        if (attempt > 0) sleepQuietly(600);
+                        if (url == null || url.isEmpty()) break;
+                        try {
+                            String text = fetchImportText(task.bookId, url);
+                            if (text != null && !text.isEmpty()) {
+                                c = new Api.Content();
+                                c.title = ch.title;
+                                c.text = text;
+                                c.wordNumber = text.length();
+                                c.trial = false;
                             }
-                        }
-                    } else {
-                        // 番茄书：单章签名取正文（重试 3 次）
-                        for (int attempt = 0; attempt < 3 && c == null; attempt++) {
-                            if (attempt > 0) sleepQuietly(600);
-                            try {
-                                c = MobileApi.chapter(task.bookId, ch.itemId,
-                                        ch.title, decoder);
-                                if (c != null && (c.text == null || c.text.isEmpty())) {
-                                    c = null;
-                                }
-                            } catch (Exception ignored) {
-                            }
+                        } catch (Exception ignored) {
                         }
                     }
                     if (c != null && c.text != null && !c.text.isEmpty()) {
                         writeChapterCache(task.bookId, order, c);
-                        // 试读只是兜底，章节还得留在补抓队列里
                         if (!c.trial) {
                             memCache.put(task.bookId + ":" + order, c);
                             task.failedOrders.remove(order);
@@ -1392,62 +1445,22 @@ public class MainActivity extends Activity {
             sleepQuietly(200);
         }
 
-        List<Integer> missingOrders = new ArrayList<>();
-        for (int start = 0; start < locked.size() && !shelfUpdateCancel; start += 30) {
-            int end = Math.min(start + 30, locked.size());
-            List<Api.Chapter> chunk = locked.subList(start, end);
-            MobileApi.BatchResult batch = null;
-            for (int attempt = 0; attempt < 2 && batch == null; attempt++) {
-                if (attempt > 0) sleepQuietly(800);
-                try {
-                    batch = MobileApi.chapterBatchWithFailures(bookId, chunk, decoder);
-                } catch (Exception ignored) {
-                }
-            }
-            for (Api.Chapter c : chunk) {
-                Api.Content cc = batch == null ? null : batch.contents.get(c.itemId);
-                if (cc != null && cc.trial) {
-                    writeChapterCache(bookId, c.order, cc);
-                    missingOrders.add(c.order);
-                    updateFailed.add(c.order);
-                } else if (cc == null || cc.text == null || cc.text.isEmpty()) {
-                    // 批量没拿到的先记下，批量跑完再逐章重试
-                    missingOrders.add(c.order);
-                    updateFailed.add(c.order);
-                } else {
-                    writeChapterCache(bookId, c.order, cc);
-                    memCache.put(bookId + ":" + c.order, cc);
-                    r.ok++;
-                }
-            }
-            sleepQuietly(300);
-        }
-
-        // 批量没拿到的章节逐章重试，最多 3 次
-        for (int order : missingOrders) {
-            if (shelfUpdateCancel) break;
-            Api.Chapter c = null;
-            for (Api.Chapter x : locked) {
-                if (x.order == order) { c = x; break; }
-            }
-            if (c == null) continue;
-            Api.Content cc = null;
-            for (int attempt = 0; attempt < 3 && cc == null; attempt++) {
-                if (attempt > 0) sleepQuietly(600);
-                try {
-                    cc = MobileApi.chapter(bookId, c.itemId, c.title, decoder);
-                } catch (Exception ignored) {
-                }
-            }
-            if (cc != null && cc.trial) writeChapterCache(bookId, c.order, cc);
-            if (cc == null || cc.text == null || cc.text.isEmpty() || cc.trial) {
-                r.fail++;
+        boolean rateLimited = false;
+        if (!locked.isEmpty()) {
+            if (MobileApi.isReady()) {
+                LockedFetchResult lr = fetchLockedChapters(bookId, locked, updateFailed,
+                        new StopCheck() {
+                            @Override public boolean stopped() {
+                                return shelfUpdateCancel;
+                            }
+                        }, null);
+                r.ok += lr.ok;
+                r.fail += lr.fail;
+                rateLimited = lr.rateLimited;
             } else {
-                writeChapterCache(bookId, c.order, cc);
-                memCache.put(bookId + ":" + c.order, cc);
-                updateFailed.remove(c.order);
-                r.ok++;
+                for (Api.Chapter c : locked) updateFailed.add(c.order);
             }
+            r.fail = Math.max(r.fail, updateFailed.size());
         }
 
         if (r.fail == 0 && !shelfUpdateCancel) {
@@ -1458,14 +1471,15 @@ public class MainActivity extends Activity {
             ImportTask t = existing != null ? existing : createImportTask(
                     bookId, fallbackName == null ? "" : fallbackName, "fanqie", "");
             t.kind = "fanqie";
-            t.state = "failed";
-            t.done = cachedChapterCount(bookId);
+            t.state = rateLimited ? "paused" : "failed";
+            t.done = countFullCached(bookId);
             t.total = src.chapters.size();
             t.failedOrders.addAll(updateFailed);
             persistImportTasks();
+            if (rateLimited) scheduleFanqieAutoResume(bookId);
         } else if (existing != null && existing.failedOrders.isEmpty()) {
             existing.state = "done";
-            existing.done = cachedChapterCount(bookId);
+            existing.done = countFullCached(bookId);
             persistImportTasks();
         }
         return r;
@@ -2865,50 +2879,85 @@ public class MainActivity extends Activity {
         scheduleAutoResume(task.bookId);
     }
 
-    /**
-     * 自动续传：导入没跑完（限流、进程被杀、切后台）时，过几分钟自己接着抓，
-     * 不需要用户再去点「继续导入」。同一本书最多自动重试 3 次，避免站点恢复不了时反复撞。
-     */
     private void scheduleAutoResume(final String bookId) {
+        scheduleAutoResume(bookId, 5 * 60 * 1000L, 5, false);
+    }
+
+    /** 番茄下载被限流：2 / 4 / 8 / 16 / 32 分钟退避重试，最多 6 次，避免一直撞风控。 */
+    private void scheduleFanqieAutoResume(final String bookId) {
+        scheduleAutoResume(bookId, 2 * 60 * 1000L, 6, true);
+    }
+
+    /**
+     * 自动续传：导入没跑完（限流、进程被杀、切后台）时，过一会儿自己接着抓，
+     * 不需要用户再去点「继续导入」。同一本书最多自动重试 maxTries 次，避免站点恢复不了时反复撞。
+     */
+    private void scheduleAutoResume(final String bookId, final long delayMs,
+                                    final int maxTries, final boolean backoff) {
         if (bookId == null || bookId.isEmpty()) return;
         int tried = prefs.getInt("autoresume_" + bookId, 0);
-        if (tried >= 3) return;
+        if (tried >= maxTries) return;
         prefs.edit().putInt("autoresume_" + bookId, tried + 1).apply();
+        long wait = delayMs;
+        if (backoff) {
+            wait = Math.min(30 * 60 * 1000L, delayMs << Math.min(tried, 4));
+        }
         ui.postDelayed(new Runnable() {
             @Override public void run() {
                 if (isFinishing()) return;
                 ImportTask t = findImportTask(bookId);
                 if (t == null || t.isRunning() || t.userStopped) return;
                 if (isImported(bookId)) return;
-                if (t.total > 0 && cachedChapterCount(bookId) >= t.total) return;
+                if (t.total > 0 && cachedChapterCount(bookId) >= t.total
+                        && t.failedOrders.isEmpty()) return;
                 if (runningImportCount() >= MAX_PARALLEL_IMPORT) {
                     // 名额满了，等一会儿再来
                     ui.postDelayed(this, 60 * 1000L);
                     return;
                 }
-                if (!isWebImported(bookId)) return;
-                resumeWebImport(bookId, t.title, true);
+                if (isWebImported(bookId)) {
+                    if (!isImported(bookId)) resumeWebImport(bookId, t.title, true);
+                    return;
+                }
+                if ("fanqie".equals(t.kind) && !downloadingBooks.contains(bookId)) {
+                    Api.Book b = loadDirectory(bookId);
+                    if (b != null && !b.chapters.isEmpty()) {
+                        startDownload(b, true);
+                    }
+                }
             }
-        }, 5 * 60 * 1000L);
+        }, Math.max(1000L, wait));
     }
 
-    /** 打开 App / 回到书架时，把上次没抓完的网页导入自动接上（用户主动停的不算）。 */
+    /** 打开 App / 回到书架时，把上次没抓完的导入自动接上（用户主动停的不算）。 */
     private void autoResumeImports() {
         if (resumeChecked) return;
         resumeChecked = true;
-        List<String[]> todo = new ArrayList<>();
+        List<String[]> webTodo = new ArrayList<>();
+        List<String[]> fanqieTodo = new ArrayList<>();
         synchronized (importTasks) {
             for (ImportTask t : importTasks) {
                 if (t.userStopped || t.isRunning()) continue;
-                if (!"web".equals(t.kind)) continue;
-                if (t.total > 0 && cachedChapterCount(t.bookId) >= t.total) continue;
-                if (isImported(t.bookId) || !isWebImported(t.bookId)) continue;
-                todo.add(new String[]{t.bookId, t.title});
+                if (t.total > 0 && cachedChapterCount(t.bookId) >= t.total
+                        && t.failedOrders.isEmpty()) continue;
+                if ("web".equals(t.kind) && isWebImported(t.bookId)
+                        && !isImported(t.bookId)) {
+                    webTodo.add(new String[]{t.bookId, t.title});
+                } else if ("fanqie".equals(t.kind) && !"failed".equals(t.state)
+                        && (t.failedOrders.size() > 0 || t.done < t.total)) {
+                    // 只接被限流暂停 / 进程中断的番茄下载；普通失败留给用户手动补抓
+                    fanqieTodo.add(new String[]{t.bookId, t.title});
+                }
             }
         }
-        for (String[] item : todo) {
+        for (String[] item : webTodo) {
             if (runningImportCount() >= MAX_PARALLEL_IMPORT) break;
             resumeWebImport(item[0], item[1], true);
+        }
+        for (String[] item : fanqieTodo) {
+            if (runningImportCount() >= MAX_PARALLEL_IMPORT) break;
+            Api.Book b = loadDirectory(item[0]);
+            if (b != null && !b.chapters.isEmpty()) startDownload(b, true);
         }
     }
 
@@ -6878,8 +6927,145 @@ public class MainActivity extends Activity {
         startDownload(book);
     }
 
+    private interface StopCheck {
+        boolean stopped();
+    }
+
+    private interface LockedProgress {
+        void onProgress(int lockedOk, int lockedFail);
+    }
+
+    private static class LockedFetchResult {
+        int ok;
+        int fail;
+        boolean rateLimited;
+        boolean stopped;
+        String firstError = "";
+    }
+
+    /**
+     * 番茄锁定章按 30 章一批抓取并写入缓存。
+     * failedOrders 先加入全部待抓章号，抓成功的及时移除，剩下的留给「补抓缺章」。
+     * 遇到服务端限流立刻收手（不逐章猛撞几百次），由调用方暂停并稍后自动续传。
+     */
+    private LockedFetchResult fetchLockedChapters(final String bookId,
+                                                  final List<Api.Chapter> pending,
+                                                  final Set<Integer> failedOrders,
+                                                  final StopCheck stop,
+                                                  final LockedProgress progress) {
+        final LockedFetchResult out = new LockedFetchResult();
+        if (pending == null || pending.isEmpty()) return out;
+        for (Api.Chapter ch : pending) {
+            if (failedOrders != null) failedOrders.add(ch.order);
+        }
+        final List<Api.Chapter> retryLater = new ArrayList<>();
+        boolean abort = false;
+        for (int start = 0; start < pending.size() && !abort; start += 30) {
+            if (stop != null && stop.stopped()) { out.stopped = true; break; }
+            int end = Math.min(start + 30, pending.size());
+            List<Api.Chapter> chunk = pending.subList(start, end);
+            MobileApi.BatchResult batch = null;
+            String why = "";
+            for (int attempt = 0; attempt < 2 && batch == null; attempt++) {
+                if (attempt > 0) sleepQuietly(1500);
+                try {
+                    batch = MobileApi.chapterBatchWithFailures(bookId, chunk, decoder);
+                    why = "";
+                } catch (Exception e) {
+                    why = shortError(e);
+                    if (out.firstError.isEmpty()) out.firstError = why;
+                    if (MobileApi.isRateLimited(e)) {
+                        out.rateLimited = true;
+                        break;
+                    }
+                }
+            }
+            if (batch == null) {
+                // 限流直接收手；其它批量错误也不继续撞后面的批次
+                if (!out.rateLimited) {
+                    out.fail += chunk.size();
+                    if (progress != null) progress.onProgress(out.ok, out.fail);
+                }
+                abort = true;
+                break;
+            }
+            int chunkOk = 0;
+            for (Api.Chapter ch : chunk) {
+                Api.Content c = batch.contents.get(ch.itemId);
+                if (c != null && c.text != null && !c.text.isEmpty() && !c.trial) {
+                    writeChapterCache(bookId, ch.order, c);
+                    memCache.put(bookId + ":" + ch.order, c);
+                    if (failedOrders != null) failedOrders.remove(ch.order);
+                    out.ok++;
+                    chunkOk++;
+                } else if (c != null && c.trial) {
+                    // 试读先缓存兜底，但不算成功，留在缺章里重试
+                    writeChapterCache(bookId, ch.order, c);
+                    memCache.put(bookId + ":" + ch.order, c);
+                    retryLater.add(ch);
+                    if (out.firstError.isEmpty()) out.firstError = "第" + ch.order + " 章 只拿到试读";
+                } else {
+                    retryLater.add(ch);
+                    if (out.firstError.isEmpty()) out.firstError = "第" + ch.order + " 章 取不到正文";
+                }
+            }
+            if (progress != null) progress.onProgress(out.ok, out.fail);
+            if (chunkOk == 0) {
+                // 整批一条完整正文都没返回（常见于被降级成试读 / 空 data），
+                // 不要再逐章猛撞 30 次，按限流暂停并保留进度稍后继续
+                out.rateLimited = true;
+                if (out.firstError.isEmpty()) out.firstError = "批量接口没有返回完整正文";
+                abort = true;
+                break;
+            }
+        }
+
+        // 只有批量成功返回、但单独缺了几章时才逐章补；批量本身被拒/限流不再单章猛撞
+        if (!abort && !out.stopped) {
+            for (Api.Chapter ch : retryLater) {
+                if (stop != null && stop.stopped()) { out.stopped = true; break; }
+                Api.Content c = null;
+                for (int attempt = 0; attempt < 2 && c == null; attempt++) {
+                    if (attempt > 0) sleepQuietly(1500);
+                    try {
+                        c = MobileApi.chapter(bookId, ch.itemId, ch.title, decoder);
+                    } catch (Exception e) {
+                        if (out.firstError.isEmpty()) out.firstError = shortError(e);
+                        if (MobileApi.isRateLimited(e)) {
+                            out.rateLimited = true;
+                            break;
+                        }
+                    }
+                }
+                if (out.rateLimited) { abort = true; break; }
+                if (c != null && c.trial) {
+                    writeChapterCache(bookId, ch.order, c);
+                    memCache.put(bookId + ":" + ch.order, c);
+                }
+                if (c != null && c.text != null && !c.text.isEmpty() && !c.trial) {
+                    writeChapterCache(bookId, ch.order, c);
+                    memCache.put(bookId + ":" + ch.order, c);
+                    if (failedOrders != null) failedOrders.remove(ch.order);
+                    out.ok++;
+                } else {
+                    out.fail++;
+                }
+                if (progress != null) progress.onProgress(out.ok, out.fail);
+            }
+        }
+        return out;
+    }
+
     private void startDownload(final Api.Book target) {
+        startDownload(target, false);
+    }
+
+    private void startDownload(final Api.Book target, final boolean autoResume) {
         final String bookId = target.bookId;
+        if (!autoResume) {
+            // 用户手动点下载 / 继续时，把自动重试计数清零
+            prefs.edit().remove("autoresume_" + bookId).apply();
+        }
         downloadingBooks.add(bookId);
         downloadCancelled.remove(bookId);
         downloadBookId = bookId;
@@ -6933,6 +7119,7 @@ public class MainActivity extends Activity {
                 int fail = 0;
                 String firstFail = "";
 
+                dlTask.failedOrders.clear();
                 // 已完整缓存的算成功，剩下的分成免费章 / 锁定章
                 List<Api.Chapter> freePending = new ArrayList<>();
                 List<Api.Chapter> lockedPending = new ArrayList<>();
@@ -6942,12 +7129,14 @@ public class MainActivity extends Activity {
                     if (existing != null && !existing.trial
                             && existing.text != null && !existing.text.isEmpty()) {
                         ok++;
-                    } else if (ch.locked) {
-                        lockedPending.add(ch);
                     } else {
-                        freePending.add(ch);
+                        dlTask.failedOrders.add(ch.order);
+                        if (ch.locked) lockedPending.add(ch);
+                        else freePending.add(ch);
                     }
                 }
+                dlTask.done = ok;
+                dlTask.total = total;
 
                 // 全是已存的完整正文：不用再跑网络，直接收尾
                 final boolean allCached = freePending.isEmpty() && lockedPending.isEmpty();
@@ -6962,21 +7151,19 @@ public class MainActivity extends Activity {
                             memCache.put(bookId + ":" + ch.order, c);
                             if (c.trial) {
                                 fail++;
-                                dlTask.failedOrders.add(ch.order);
                                 if (firstFail.isEmpty()) {
                                     firstFail = "第" + ch.order + " 章 只有试读";
                                 }
                             } else {
+                                dlTask.failedOrders.remove(ch.order);
                                 ok++;
                             }
                         } else {
                             fail++;
-                            dlTask.failedOrders.add(ch.order);
                             if (firstFail.isEmpty()) firstFail = "第" + ch.order + " 章 正文为空";
                         }
                     } catch (Exception e) {
                         fail++;
-                        dlTask.failedOrders.add(ch.order);
                         if (firstFail.isEmpty()) {
                             firstFail = "第" + ch.order + " 章 " + shortError(e);
                         }
@@ -6986,107 +7173,49 @@ public class MainActivity extends Activity {
                 }
 
                 // 锁定章走本机签名，按 30 章一批（服务端每批只返回前 30 章内容）
-                // 批量里没拿到的章节要单独重试，否则会永久缺章
-                final List<Integer> missingOrders = new ArrayList<>();
                 // 签名没加载成功（x86 模拟器、.so 缺失）时锁定章必然失败，
                 // 先记成缺章，别对几百章白跑几百次注定失败的请求
-                final boolean canSign = MobileApi.isReady();
-                if (!canSign && !lockedPending.isEmpty()) {
+                boolean rateLimited = false;
+                final int baseOk = ok;
+                final int baseFail = fail;
+                if (!MobileApi.isReady() && !lockedPending.isEmpty()) {
                     for (Api.Chapter ch : lockedPending) {
-                        dlTask.failedOrders.add(ch.order);
                         fail++;
                     }
                     if (firstFail.isEmpty()) firstFail = "本机签名不可用，锁定章取不到";
                     postDownloadProgress(bookId, total, ok, fail);
+                } else if (!lockedPending.isEmpty()) {
+                    final LockedProgress progress = new LockedProgress() {
+                        @Override public void onProgress(int lockedOk, int lockedFail) {
+                            postDownloadProgress(bookId, total,
+                                    baseOk + lockedOk, baseFail + lockedFail);
+                        }
+                    };
+                    LockedFetchResult lr = fetchLockedChapters(bookId, lockedPending,
+                            dlTask.failedOrders,
+                            new StopCheck() {
+                                @Override public boolean stopped() {
+                                    return downloadCancelled.contains(bookId);
+                                }
+                            }, progress);
+                    ok += lr.ok;
+                    fail += lr.fail;
+                    rateLimited = lr.rateLimited;
+                    if (firstFail.isEmpty()) firstFail = lr.firstError;
                 }
-                for (int start = 0; canSign && start < lockedPending.size()
-                        && !downloadCancelled.contains(bookId); start += 30) {
-                    int end = Math.min(start + 30, lockedPending.size());
-                    List<Api.Chapter> chunk = lockedPending.subList(start, end);
-                    MobileApi.BatchResult batch = null;
-                    String why = "";
-                    for (int attempt = 0; attempt < 2; attempt++) {
-                        if (attempt > 0) sleepQuietly(800);
-                        try {
-                            batch = MobileApi.chapterBatchWithFailures(
-                                    bookId, chunk, decoder);
-                            why = "";
-                            break;
-                        } catch (Exception e) {
-                            why = shortError(e);
-                            batch = null;
-                        }
-                    }
-                    for (Api.Chapter ch : chunk) {
-                        Api.Content c = batch == null ? null : batch.contents.get(ch.itemId);
-                        // 只拿到试读片段不算成功：先缓存让用户能看，但留在补抓队列里
-                        if (c != null && c.trial) {
-                            writeChapterCache(bookId, ch.order, c);
-                            memCache.put(bookId + ":" + ch.order, c);
-                            missingOrders.add(ch.order);
-                            dlTask.failedOrders.add(ch.order);
-                            if (firstFail.isEmpty()) firstFail = "第" + ch.order + " 章 只拿到试读";
-                            continue;
-                        }
-                        if (c == null || c.text == null || c.text.isEmpty()) {
-                            // 记录下来，等批量跑完单独重试
-                            missingOrders.add(ch.order);
-                            dlTask.failedOrders.add(ch.order);
-                            if (firstFail.isEmpty()) {
-                                firstFail = "第" + ch.order + "章 "
-                                        + (why.isEmpty() ? "取不到正文" : why);
-                            }
-                        } else {
-                            writeChapterCache(bookId, ch.order, c);
-                            memCache.put(bookId + ":" + ch.order, c);
-                            ok++;
-                        }
-                    }
-                    postDownloadProgress(bookId, total, ok, fail);
-                    sleepQuietly(300);
-                }
+                postDownloadProgress(bookId, total, ok, fail);
 
-                // 批量没拿到的章节逐章重试，最多 3 次
-                for (int order : missingOrders) {
-                    if (downloadCancelled.contains(bookId)) break;
-                    Api.Chapter ch = null;
-                    for (Api.Chapter c : lockedPending) {
-                        if (c.order == order) { ch = c; break; }
-                    }
-                    if (ch == null) continue;
-                    Api.Content c = null;
-                    for (int attempt = 0; attempt < 3 && c == null; attempt++) {
-                        if (attempt > 0) sleepQuietly(600);
-                        try {
-                            c = MobileApi.chapter(bookId, ch.itemId, ch.title, decoder);
-                        } catch (Exception ignored) {
-                        }
-                    }
-                    if (c != null && c.trial) {
-                        // 试读先存下来当兜底，章节本身仍算缺，留在队列里
-                        writeChapterCache(bookId, ch.order, c);
-                    }
-                    if (c != null && c.text != null && !c.text.isEmpty() && !c.trial) {
-                        writeChapterCache(bookId, ch.order, c);
-                        memCache.put(bookId + ":" + ch.order, c);
-                        dlTask.failedOrders.remove(ch.order);
-                        ok++;
-                    } else {
-                        fail++;
-                    }
-                }
-                if (!missingOrders.isEmpty()) {
-                    postDownloadProgress(bookId, total, ok, fail);
-                }
-
-                if (!downloadCancelled.contains(bookId) && fail == 0) {
-                    prefs.edit().putInt("known_last_" + bookId,
-                            lastOrder(chapters)).apply();
-                }
                 final boolean cancelled = downloadCancelled.contains(bookId);
+                final int failF = dlTask.failedOrders.size();
                 final int okF = ok;
-                final int failF = fail;
                 final String failHint = firstFail;
+                final boolean limited = rateLimited && !cancelled;
+                dlTask.userStopped = cancelled;
+                if (!cancelled && failF == 0) {
+                    prefs.edit().putInt("known_last_" + bookId,
+                            lastOrder(chapters))
+                            .remove("autoresume_" + bookId).apply();
+                }
                 downloadingBooks.remove(bookId);
                 downloadCancelled.remove(bookId);
                 if (bookId.equals(downloadBookId)) downloadBookId = "";
@@ -7094,8 +7223,9 @@ public class MainActivity extends Activity {
                 dlTask.done = okF;
                 dlTask.total = total;
                 dlTask.state = cancelled ? "paused"
-                        : (failF == 0 ? "done" : "failed");
+                        : (failF == 0 ? "done" : (limited ? "paused" : "failed"));
                 persistImportTasks();
+                if (limited && failF > 0) scheduleFanqieAutoResume(bookId);
                 ui.post(new Runnable() {
                     @Override public void run() {
                         if (!cancelled && failF == 0) {
@@ -7114,17 +7244,24 @@ public class MainActivity extends Activity {
                             }
                         }
                         if (page == PAGE_INFO) refreshInfoTasks();
+                        // 下载 / 自动续传结束后刷新书架上的「本机缓存 N 章」
+                        if (page == PAGE_HOME) refreshHomeShelfAfterImport();
                         if (dlText != null) {
                             dlText.setText(cancelled ? ("已停止 · 本机已有 " + okF + " 章")
                                     : (allCached
                                     ? "全本已下载 · 共 " + total + " 章"
+                                    : (limited && failF > 0
+                                    ? "已暂停 · 番茄服务端限流，本机已有 " + okF + "/" + total
+                                    + " 章，稍后自动继续"
                                     : "下载完成 · 成功 " + okF + " 章，失败 " + failF + " 章"
-                                    + (failHint.isEmpty() ? "" : " · " + failHint)));
+                                    + (failHint.isEmpty() ? "" : " · " + failHint))));
                         }
                         toast(cancelled ? "已停止下载"
                                 : (allCached ? "全本已下载，无需重复下"
                                 : (failF == 0 ? "下载完成：共 " + okF + " 章"
-                                : "下载完成：成功 " + okF + " 章，失败 " + failF + " 章")));
+                                : (limited
+                                ? "番茄临时限流：已存 " + okF + "/" + total + " 章，稍后自动继续"
+                                : "下载完成：成功 " + okF + " 章，失败 " + failF + " 章"))));
                     }
                 });
             }
