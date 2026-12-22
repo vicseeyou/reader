@@ -362,40 +362,59 @@ public class MainActivity extends Activity {
         // 支持从外部直接带关键词进找书页（adb / 深链测试用）
         Intent intent = getIntent();
         String findQuery = intent == null ? null : intent.getStringExtra("find_query");
-        String importUrl = importUrlFrom(intent);
+        String importText = importTextFrom(intent);
+        String importUrl = firstUrl(importText);
         if (findQuery != null && !findQuery.trim().isEmpty()) {
             showFind(PAGE_HOME);
             startFindSearch(findQuery.trim());
         } else if (importUrl != null) {
-            startLinkImport(importUrl);
+            startLinkImport(importText == null ? importUrl : importText);
         } else if (prefs.getBoolean("open_settings_after_recreate", false)) {
             prefs.edit().remove("open_settings_after_recreate").apply();
             showSettings();
         }
     }
 
-    /** 从外部 Intent 里取链接：支持 import_url 参数和系统「分享」文本。 */
-    private String importUrlFrom(Intent intent) {
+    /** 从外部 Intent 里取原始文字：支持 import_url 参数和系统「分享」文本。 */
+    private String importTextFrom(Intent intent) {
         if (intent == null) return null;
-        String url = intent.getStringExtra("import_url");
-        if (url == null && Intent.ACTION_SEND.equals(intent.getAction())) {
-            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            if (text != null) url = text.toString();
+        String text = intent.getStringExtra("import_url");
+        if (text == null && Intent.ACTION_SEND.equals(intent.getAction())) {
+            CharSequence extra = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (extra != null) text = extra.toString();
         }
-        return firstUrl(url);
+        return text;
     }
 
-    /** 从一段文字里挑出第一个链接，顺便去掉句末标点。 */
+    /** 从一段文字里挑出第一个链接，顺便去掉句末标点（以及紧贴在链接后的中文说明）。 */
     private String firstUrl(String text) {
         if (text == null) return null;
-        Matcher m = Pattern.compile("https?://\\S+").matcher(text);
+        Matcher m = Pattern.compile("(?i)https?://\\S+").matcher(text);
         if (!m.find()) return null;
         String found = m.group();
-        while (found.endsWith(")") || found.endsWith("）") || found.endsWith("，")
-                || found.endsWith("。") || found.endsWith("】") || found.endsWith("]")) {
-            found = found.substring(0, found.length() - 1);
+        while (found.length() > 0) {
+            char last = found.charAt(found.length() - 1);
+            if (last == ')' || last == '）' || last == '，' || last == '。'
+                    || last == '】' || last == ']' || last == '》' || last == '」'
+                    || last == '』' || last == '；' || last == '、' || last == '.'
+                    || last == ',' || last == ';') {
+                found = found.substring(0, found.length() - 1);
+            } else {
+                break;
+            }
         }
-        return found;
+        return found.isEmpty() ? null : found;
+    }
+
+    /** 分享文字里常带《书名》，拿来当番茄书的展示名（网页书页上的旧书名经常没跟着改）。 */
+    private String titleHintFrom(String text) {
+        if (text == null || text.isEmpty()) return "";
+        Matcher m = Pattern.compile("《([^《》\\r\\n]{1,80})》").matcher(text);
+        while (m.find()) {
+            String title = m.group(1).trim();
+            if (!title.isEmpty()) return title;
+        }
+        return "";
     }
 
     @Override
@@ -404,12 +423,13 @@ public class MainActivity extends Activity {
         setIntent(intent);
         if (intent == null) return;
         String findQuery = intent.getStringExtra("find_query");
-        String importUrl = importUrlFrom(intent);
+        String importText = importTextFrom(intent);
+        String importUrl = firstUrl(importText);
         if (findQuery != null && !findQuery.trim().isEmpty()) {
             showFind(PAGE_HOME);
             startFindSearch(findQuery.trim());
         } else if (importUrl != null) {
-            startLinkImport(importUrl);
+            startLinkImport(importText == null ? importUrl : importText);
         }
     }
 
@@ -2053,6 +2073,10 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 打开书
 
     private void openBook(final String bookId) {
+        openBook(bookId, "");
+    }
+
+    private void openBook(final String bookId, final String nameHint) {
         if (!bookId.matches("\\d{6,}")) {
             toast("请输入正确的书号（纯数字）");
             return;
@@ -2065,17 +2089,30 @@ public class MainActivity extends Activity {
                     final Api.Book b = directoryWithCache(bookId);
                     String name = prefs.getString("name_" + bookId, "");
                     if (name.equals(bookId)) name = "";
-                    if (name.isEmpty() && !b.bookName.isEmpty() && !b.bookName.equals(bookId)) {
-                        name = b.bookName;
-                    }
                     boolean webBook = !b.chapters.isEmpty()
                             && b.chapters.get(0).itemId != null
                             && b.chapters.get(0).itemId.startsWith("web-");
+                    String hint = nameHint == null ? "" : nameHint.trim();
+                    if (!hint.isEmpty()) {
+                        // 分享文字 / 搜索结果是番茄当前的正式书名，优先用这个
+                        name = hint;
+                        prefs.edit().putBoolean("title_checked_" + bookId, true).apply();
+                    }
+                    if (name.isEmpty() && !b.bookName.isEmpty() && !b.bookName.equals(bookId)) {
+                        name = b.bookName;
+                    }
                     if (name.isEmpty() && !webBook && !b.chapters.isEmpty()) {
                         try {
                             name = Api.bookName(b.chapters.get(0).itemId);
                         } catch (Exception ignored) {
                         }
+                    }
+                    // 番茄改名后网页 SSR 仍可能返回旧书名；一次查官方搜索补正，结果记在 prefs
+                    if (!webBook && !name.isEmpty()
+                            && !prefs.getBoolean("title_checked_" + bookId, false)) {
+                        prefs.edit().putBoolean("title_checked_" + bookId, true).apply();
+                        String official = fanqieOfficialTitle(bookId, name);
+                        if (!official.isEmpty()) name = official;
                     }
                     if (name.isEmpty() && !b.chapters.isEmpty()) name = b.chapters.get(0).title;
                     b.bookName = name.isEmpty() ? bookId : name;
@@ -2088,6 +2125,7 @@ public class MainActivity extends Activity {
                                 setFindBusy(false, findSummary());
                             }
                             if (addShelf) addShelfEntry(bookId, b.bookName);
+                            else updateShelfOfficialName(bookId, b.bookName);
                             // 点书直接进入阅读，目录在阅读页底部控制栏
                             MainActivity.this.book = b;
                             readerCameFromList = false;
@@ -2146,6 +2184,25 @@ public class MainActivity extends Activity {
         findScrollTop = 0;
         showFind(PAGE_LIST);
         startFindSearch(keyword);
+    }
+
+    /** 用官方搜索接口查番茄书改名后的当前书名（网页 SSR 经常还停在旧书名）。 */
+    private String fanqieOfficialTitle(String bookId, String keyword) {
+        if (!MobileApi.isReady() || bookId == null || !bookId.matches("\\d{6,}")) return "";
+        String kw = keyword == null ? "" : keyword.trim();
+        if (kw.isEmpty()) return "";
+        try {
+            MobileApi.SearchPage page = MobileApi.searchBooksPage(
+                    kw, decoder, 0, 10, "", "");
+            for (Api.BookInfo info : page.books) {
+                if (bookId.equals(info.bookId) && info.bookName != null
+                        && !info.bookName.trim().isEmpty()) {
+                    return info.bookName.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     private Api.Book directoryWithCache(String bookId) throws Exception {
@@ -2220,7 +2277,7 @@ public class MainActivity extends Activity {
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         String clip = clipboardText();
-        if (clip.startsWith("http")) {
+        if (firstUrl(clip) != null) {
             input.setText(clip);
             input.setSelection(clip.length());
         }
@@ -2274,12 +2331,13 @@ public class MainActivity extends Activity {
             toast("没找到链接，请粘贴以 http 开头的网址");
             return;
         }
+        String titleHint = titleHintFrom(raw);
         if (runningImportCount() >= MAX_PARALLEL_IMPORT) {
             // 并发名额满了就排队，等前面的任务结束自动开始
-            enqueueLinkImport(link);
+            enqueueLinkImport(link, titleHint);
             return;
         }
-        startLinkImportNow(link);
+        startLinkImportNow(link, titleHint);
     }
 
     /** 把用户给的文字整理成链接（允许粘贴不带 http:// 的网址）。 */
@@ -2296,6 +2354,10 @@ public class MainActivity extends Activity {
 
     /** 真正开始导一个链接；调用前已确认有并发名额。 */
     private void startLinkImportNow(final String url) {
+        startLinkImportNow(url, "");
+    }
+
+    private void startLinkImportNow(final String url, final String titleHint) {
         importNotice = "";
         ensureNotifyPermission();
         toast("正在解析链接…");
@@ -2316,7 +2378,7 @@ public class MainActivity extends Activity {
                                 loadingDone();
                                 toast("已识别番茄书号 " + id);
                                 addShelfOnOpen = true;
-                                openBook(id);
+                                openBook(id, titleHint);
                             }
                         });
                         return;
@@ -2890,12 +2952,18 @@ public class MainActivity extends Activity {
     /** 排队的链接（先进先出）。 */
     private final List<String> linkImportQueue = new ArrayList<>();
 
+    /** 排队的分享标题提示（只在内存里；重启后靠官方搜索接口补书名）。 */
+    private final Map<String, String> linkTitleHints = new HashMap<>();
+
     /** 链接先排队，等前面任务腾出名额自动开始。 */
-    private void enqueueLinkImport(String url) {
+    private void enqueueLinkImport(String url, String titleHint) {
         int position;
         synchronized (linkImportQueue) {
             int idx = linkImportQueue.indexOf(url);
             if (idx >= 0) {
+                if (titleHint != null && !titleHint.isEmpty()) {
+                    linkTitleHints.put(url, titleHint);
+                }
                 toast("这个链接已经在排队（第 " + (idx + 1) + " 位），导完会自动开始");
                 return;
             }
@@ -2904,6 +2972,7 @@ public class MainActivity extends Activity {
                 return;
             }
             linkImportQueue.add(url);
+            if (titleHint != null && !titleHint.isEmpty()) linkTitleHints.put(url, titleHint);
             position = linkImportQueue.size();
         }
         persistLinkQueue();
@@ -2914,13 +2983,15 @@ public class MainActivity extends Activity {
     private void pumpLinkImportQueue() {
         for (int guard = 0; guard < MAX_QUEUED_IMPORTS; guard++) {
             String next;
+            String hint;
             synchronized (linkImportQueue) {
                 if (linkImportQueue.isEmpty()) return;
                 if (runningImportCount() >= MAX_PARALLEL_IMPORT) return;
                 next = linkImportQueue.remove(0);
+                hint = linkTitleHints.remove(next);
             }
             persistLinkQueue();
-            startLinkImportNow(next);
+            startLinkImportNow(next, hint == null ? "" : hint);
         }
     }
 
@@ -3600,7 +3671,7 @@ public class MainActivity extends Activity {
                 }
                 rememberCover(hit.bookId, hit.coverUrl);
                 returnToFind = true;
-                openBook(hit.bookId);
+                openBook(hit.bookId, hit.bookName);
             }
         });
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
@@ -4132,7 +4203,7 @@ public class MainActivity extends Activity {
                 rememberCover(hit.bookId, hit.coverUrl);
                 returnToFind = true;
                 findReturnPage = PAGE_RECOMMEND;
-                openBook(hit.bookId);
+                openBook(hit.bookId, hit.bookName);
             }
         });
 
@@ -6466,7 +6537,7 @@ public class MainActivity extends Activity {
         List<ShelfBook> list = loadShelf();
         for (ShelfBook s : list) {
             if (!bookId.equals(s.bookId)) continue;
-            if (s.name == null || s.name.isEmpty() || s.name.equals(bookId)) {
+            if (name != null && !name.isEmpty() && !name.equals(s.name)) {
                 s.name = name;
                 saveShelf(list);
             }
@@ -6479,6 +6550,20 @@ public class MainActivity extends Activity {
         s.updated = System.currentTimeMillis();
         list.add(0, s);
         saveShelf(list);
+    }
+
+    /** 书已在书架时，同步官方书名（自定义书名 alias 不受影响）。 */
+    private void updateShelfOfficialName(String bookId, String name) {
+        if (bookId == null || bookId.isEmpty() || name == null || name.isEmpty()) return;
+        List<ShelfBook> list = loadShelf();
+        for (ShelfBook s : list) {
+            if (!bookId.equals(s.bookId)) continue;
+            if (!name.equals(s.name)) {
+                s.name = name;
+                saveShelf(list);
+            }
+            return;
+        }
     }
 
     /** 记住封面地址，后面书架直接用；空地址不会覆盖已有封面。 */
