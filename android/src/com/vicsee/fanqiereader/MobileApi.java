@@ -246,6 +246,12 @@ public final class MobileApi {
         public final List<String> decodeFailed = new ArrayList<>();
         /** 服务端压根没返回的 item_id */
         public final List<String> missing = new ArrayList<>();
+
+        void reset() {
+            contents.clear();
+            decodeFailed.clear();
+            missing.clear();
+        }
     }
 
     /**
@@ -275,22 +281,47 @@ public final class MobileApi {
                     throw denied;
                 }
             }
-            try {
-                fetchBatch(bookId, chapters, key, decoder, res);
-            } catch (IOException first) {
-                if (isAccessDenied(first)) {
-                    // 服务端按设备/频率风控：换一台新设备重试，但必须有冷却时间，
-                    // 不能每失败一次就注册一台新设备（会把注册接口也撞进黑名单）。
-                    RateLimitException still = limitOrRotate(first, bookId,
-                            chapters, decoder, res);
-                    if (still != null) throw still;
-                    return res;
+            IOException denied = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                if (attempt > 0) {
+                    // 本地缓存的 key 可能已过期/被服务端轮换：清掉后重新注册一次。
+                    // 整批解密失败（Padding error 等）时不会抛请求异常，必须在这里兜底。
+                    try {
+                        aesKey = null;
+                        prefs().edit().remove("mobile_key_" + did).apply();
+                        key = registerKey();
+                    } catch (IOException e) {
+                        if (isAccessDenied(e)) {
+                            denied = e;
+                            break;
+                        }
+                        throw e;
+                    }
                 }
-                // 缓存的 key 可能已失效，重新注册一次
-                aesKey = null;
-                prefs().edit().remove("mobile_key_" + did).apply();
-                key = registerKey();
-                fetchBatch(bookId, chapters, key, decoder, res);
+                try {
+                    fetchBatch(bookId, chapters, key, decoder, res);
+                } catch (IOException first) {
+                    if (isAccessDenied(first)) {
+                        // 服务端按设备/频率风控：换一台新设备重试，但必须有冷却时间，
+                        // 不能每失败一次就注册一台新设备（会把注册接口也撞进黑名单）。
+                        denied = first;
+                        break;
+                    }
+                    if (attempt == 0) {
+                        // 缓存的 key 可能已失效，下一轮重新注册一次
+                        continue;
+                    }
+                    throw first;
+                }
+                if (!res.contents.isEmpty()) break;
+                if (attempt == 0) continue;
+                // 同一设备重新注册 key 后仍然整批拿不到正文：按设备被拒处理，尝试换设备。
+                denied = batchEmptyError(res);
+            }
+            if (denied != null) {
+                RateLimitException still = limitOrRotate(denied, bookId,
+                        chapters, decoder, res);
+                if (still != null) throw still;
             }
         }
         // 服务端没返回的也算缺章
@@ -304,6 +335,13 @@ public final class MobileApi {
         return res;
     }
 
+    private static IOException batchEmptyError(BatchResult res) {
+        if (!res.decodeFailed.isEmpty()) {
+            return new IOException("正文解密失败（密钥刷新后仍取不到正文）");
+        }
+        return new IOException("正文接口响应为空");
+    }
+
     private static boolean isAccessDenied(Exception e) {
         if (e instanceof RateLimitException) return true;
         String m = e == null ? null : e.getMessage();
@@ -313,7 +351,8 @@ public final class MobileApi {
                 || m.contains("响应为空")
                 || m.contains("响应体为空")
                 || m.contains("被拒")
-                || m.contains("正文为空");
+                || m.contains("正文为空")
+                || m.contains("解密失败");
     }
 
     /**
@@ -332,6 +371,9 @@ public final class MobileApi {
         try {
             String key = registerKey();
             fetchBatch(bookId, chapters, key, decoder, res);
+            if (res.contents.isEmpty()) {
+                return new RateLimitException(rateLimitMessage(batchEmptyError(res)));
+            }
             return null;
         } catch (IOException second) {
             if (isAccessDenied(second) || second instanceof RateLimitException) {
@@ -1102,6 +1144,7 @@ public final class MobileApi {
                                    List<Api.Chapter> chapters,
                                    String key, PuaDecoder decoder,
                                    BatchResult res) throws Exception {
+        res.reset();
         LinkedHashMap<String, String> extra = new LinkedHashMap<>();
         StringBuilder ids = new StringBuilder();
         for (Api.Chapter c : chapters) {
@@ -1124,9 +1167,9 @@ public final class MobileApi {
         }
         JSONObject data = resp.optJSONObject("data");
         if (data == null) {
-            res.missing.clear();
-            for (Api.Chapter ch : chapters) res.missing.add(ch.itemId);
-            return;
+            // 不能当成功返回空结果：否则上层只会当成限流暂停，
+            // 既不刷新密钥也不换设备，自动续传会永远拿同一套被拒状态重试。
+            throw new IOException("正文接口响应为空");
         }
         for (Api.Chapter ch : chapters) {
             JSONObject entry = data.optJSONObject(ch.itemId);
