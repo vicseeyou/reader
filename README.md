@@ -86,6 +86,29 @@ cp 阅读器.desktop.example 阅读器.desktop
 # 编辑 Exec / Path 为你的实际项目路径
 ```
 
+## Windows 桌面版
+
+需要 Python 3.12、[Inno Setup 7](https://jrsoftware.org/isdl.php)（只有做安装包时才需要）。
+
+打包 exe（PyInstaller，onedir）：
+
+```powershell
+.venv\Scripts\pip install -r requirements.txt pyinstaller pypdf
+.venv\Scripts\pyinstaller.exe --noconfirm --clean yuedu.spec
+# 产物：dist\阅读器\阅读器.exe 与 _internal\
+```
+
+做安装包（Inno Setup，向导里可以自己选安装位置，默认 `Program Files\yuedu`）：
+
+```powershell
+# 先把 JRE 17 解压到 .jdk\（bin\java.exe），并准备好 vendor\unidbg-boot-server-0.0.7.jar
+powershell -ExecutionPolicy Bypass -File build_installer.ps1
+# 产物：dist\installer\阅读器-1.0.0-安装程序.exe
+```
+
+安装后程序把 `data\`、`out\` 写在 exe 同级目录，安装包会给自己授予当前用户组的修改权限。
+卸载时可以选择是否保留书架和导出文件。
+
 ## Android 版
 
 构建前需要：

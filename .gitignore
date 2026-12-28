@@ -29,6 +29,9 @@ vendor/*.jar
 
 # ============ 构建产物 ============
 android/build/
+# Windows 桌面版打包（PyInstaller）
+build/
+dist/
 *.apk
 *.apk.idsig
 *.aab

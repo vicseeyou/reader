@@ -23,8 +23,13 @@ from pathlib import Path
 
 import requests
 
-BASE = Path(__file__).resolve().parent
-ASSETS = BASE / "assets"
+# 打包成 exe 后：BASE 是可写的 exe 目录（data/out/vendor），
+# 只读的 assets 在 PyInstaller 的解包目录（sys._MEIPASS）里
+FROZEN = bool(getattr(sys, "frozen", False))
+BASE = (Path(sys.executable).resolve().parent if FROZEN
+        else Path(__file__).resolve().parent)
+RES_DIR = Path(getattr(sys, "_MEIPASS", BASE))
+ASSETS = RES_DIR / "assets"
 
 
 def default_signer_url() -> str:

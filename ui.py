@@ -32,7 +32,8 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     Qt, QThread, Signal, QSettings, QSize, QTimer, QPoint, QEvent)
-from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import (
+    QColor, QFont, QFontDatabase, QKeySequence, QShortcut, QTextCursor)
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
@@ -41,7 +42,13 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QHeaderView,
 )
 
-BASE = Path(__file__).resolve().parent
+# 打包成 exe（PyInstaller）后：
+#   BASE    可写目录（exe 所在目录），data/out/vendor/.jdk 都在这里
+#   RES_DIR 只读资源目录（解包目录），assets 等打包进去的资源在这里
+FROZEN = bool(getattr(sys, "frozen", False))
+BASE = (Path(sys.executable).resolve().parent if FROZEN
+        else Path(__file__).resolve().parent)
+RES_DIR = Path(getattr(sys, "_MEIPASS", BASE))
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
@@ -130,7 +137,10 @@ def _signer_pids() -> list[int]:
     """本项目的签名 jar 进程（按命令行识别，排除 shell 包装）。"""
     pids: list[int] = []
     base = str(BASE)
-    for p in Path("/proc").iterdir():
+    proc = Path("/proc")
+    if not proc.is_dir():  # Windows 没有 /proc
+        return pids
+    for p in proc.iterdir():
         if not p.name.isdigit():
             continue
         try:
@@ -212,6 +222,57 @@ def _pick_free_port() -> int:
             continue
         return port
     return 0
+
+
+def _find_java() -> Path | None:
+    """找 java：优先应用目录下的 .jdk，其次系统 PATH。"""
+    exe = "java.exe" if os.name == "nt" else "java"
+    for cand in (BASE / ".jdk" / "bin" / exe, BASE / "jre" / "bin" / exe):
+        if cand.exists():
+            return cand
+    found = shutil.which("java")
+    return Path(found) if found else None
+
+
+def _find_signer_jar() -> Path | None:
+    jars = sorted((BASE / "vendor").glob("unidbg-boot-server-*.jar"))
+    return jars[-1] if jars else None
+
+
+def _launch_signer(port: int, log_path: Path):
+    """启动签名服务进程。
+
+    Windows 直接起 java -jar（没有 bash 脚本可用）；Linux 仍走 签名服务 脚本。
+    """
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        script = BASE / "签名服务"
+        if not script.exists():
+            raise FileNotFoundError(f"没找到 {script}")
+        env = dict(os.environ)
+        java = BASE / ".jdk" / "bin" / "java"
+        if java.exists():
+            env["JAVA"] = str(java)
+        with open(log_path, "ab") as log:
+            return subprocess.Popen(
+                [str(script), str(port)], cwd=str(BASE), env=env,
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+
+    java = _find_java()
+    jar = _find_signer_jar()
+    if jar is None:
+        raise FileNotFoundError(
+            f"没找到 {BASE / 'vendor' / 'unidbg-boot-server-*.jar'}")
+    if java is None:
+        raise FileNotFoundError(
+            f"没找到 Java 17（需要把 JRE 放到 {BASE / '.jdk'}）")
+    creation = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    with open(log_path, "ab") as log:
+        return subprocess.Popen(
+            [str(java), "-jar", str(jar), f"--server.port={port}"],
+            cwd=str(BASE), stdout=log, stderr=subprocess.STDOUT,
+            creationflags=creation)
 
 
 def _read_log_since(path: Path, offset: int, limit: int = 200_000) -> str:
@@ -448,22 +509,34 @@ def _split_chapters(text: str, markdown: bool = False) -> list[tuple[str, str]]:
 
 
 def extract_pdf_text(path: Path) -> str:
-    """用系统 pdftotext 提取 PDF 文本层。"""
+    """提取 PDF 文本层：优先系统 pdftotext，没有时退回纯 Python 的 pypdf。"""
     exe = shutil.which("pdftotext")
-    if not exe:
-        raise RuntimeError("系统缺少 pdftotext（poppler-utils），无法读取 PDF")
-    tmpdir = Path(tempfile.mkdtemp(prefix="fqpdf-"))
-    tmp = tmpdir / "out.txt"
-    try:
-        proc = subprocess.run(
-            [exe, "-layout", "-enc", "UTF-8", str(path), str(tmp)],
-            capture_output=True, text=True, timeout=180)
-        if proc.returncode != 0:
-            msg = (proc.stderr or "").strip() or "PDF 解析失败"
-            raise RuntimeError(msg.splitlines()[-1])
-        text = tmp.read_text(encoding="utf-8", errors="replace")
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+    if exe:
+        tmpdir = Path(tempfile.mkdtemp(prefix="fqpdf-"))
+        tmp = tmpdir / "out.txt"
+        try:
+            proc = subprocess.run(
+                [exe, "-layout", "-enc", "UTF-8", str(path), str(tmp)],
+                capture_output=True, text=True, timeout=180)
+            if proc.returncode != 0:
+                msg = (proc.stderr or "").strip() or "PDF 解析失败"
+                raise RuntimeError(msg.splitlines()[-1])
+            text = tmp.read_text(encoding="utf-8", errors="replace")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    else:
+        try:
+            from pypdf import PdfReader
+        except ImportError as e:
+            raise RuntimeError(
+                "系统缺少 pdftotext（poppler-utils），且未安装 pypdf，无法读取 PDF") from e
+        try:
+            reader = PdfReader(str(path))
+            if reader.is_encrypted:
+                reader.decrypt("")
+            text = "\n\f".join((page.extract_text() or "") for page in reader.pages)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"PDF 解析失败：{e}") from e
     if len(re.sub(r"\s", "", text)) < 50:
         raise RuntimeError("PDF 里没有可提取的文字（可能是扫描版/图片型 PDF）")
     return text.replace("\f", "\n").replace("\uFFFC", "")
@@ -1791,11 +1864,6 @@ class ReaderWindow(QMainWindow):
             self.statusBar().showMessage("签名服务已在运行，锁定章节可看全文", 5000)
             return
 
-        script = BASE / "签名服务"
-        if not script.exists():
-            QMessageBox.warning(self, "签名服务", f"没找到 {script}")
-            return
-
         # 清理上次启动失败后卡住的旧进程，再找一个空闲端口
         killed = _cleanup_stale_signers()
         port = _pick_free_port()
@@ -1813,19 +1881,11 @@ class ReaderWindow(QMainWindow):
         except OSError:
             pass
 
-        env = dict(os.environ)
-        java = BASE / ".jdk" / "bin" / "java"
-        if java.exists():
-            env["JAVA"] = str(java)
         log_path = BASE / "vendor" / "signer-ui.log"
         log_path.parent.mkdir(exist_ok=True)
         offset = log_path.stat().st_size if log_path.exists() else 0
         try:
-            with open(log_path, "ab") as log:
-                proc = subprocess.Popen(
-                    [str(script), str(port)], cwd=str(BASE), env=env,
-                    stdout=log, stderr=subprocess.STDOUT,
-                    start_new_session=True)
+            proc = _launch_signer(port, log_path)
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "签名服务", f"启动失败：{e}")
             return
@@ -3046,6 +3106,9 @@ class FindBookDialog(QDialog):
 def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("阅读器")
+    font_file = RES_DIR / "assets" / "SourceHanSansSC-Normal.otf"
+    if font_file.exists():
+        QFontDatabase.addApplicationFont(str(font_file))
     app.setFont(QFont("Source Han Sans SC", 10))
     win = ReaderWindow()
     win.show()
